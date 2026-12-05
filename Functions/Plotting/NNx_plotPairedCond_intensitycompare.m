@@ -73,9 +73,11 @@
 %     contains "Spon". A missing label leaves its tile with a note
 %
 % Outputs:
-%   figs (figure handle array, 1 x nFeatures) - one figure per feature
+%   figs (figure handle array, 1 x nFeatures) - one figure per feature, a fixed size of
+%     10 x (1 + 2.2*(1+nPairs)) inches (not a fraction of the screen), so it looks the same on any monitor
 %   with save_png: E:\Roy\Processed Silicon Probe Data\BundledAnimalData\SingleAnimal\
-%     <folder>\<animal>_<area>_<comparename>_<feature>.png, one per feature, 150 dpi. <folder> is
+%     <folder>\<animal>_<area>_<comparename>_<feature>.png, one per feature, 150 dpi, saved by print
+%     at the same fixed size (e.g. 4 pairs -> 1500 x 1800 px), whatever the screen. <folder> is
 %     <animal>_<area>_<comparename>, or the name entered under Edit Folder Name (created if missing).
 %     <area> is the probe's name in ProbeInfo.Areas (also when region is given as a probe number)
 %
@@ -295,7 +297,11 @@ for fi = 1:numel(features)
     climD = [-dmax dmax];
 
     ttl = sprintf('%s - probe %d (%s): %s, %s', animal, prb, areaname, feat, comparename);
-    figs(end+1) = figure('Name',ttl,'Color','w','Units','normalized','OuterPosition',[0.05 0.03 0.6 0.95]); %#ok<AGROW>
+    %figure size fixed in inches (not a fraction of the screen), so it looks the same on any monitor
+    figw = 10;                  %inches wide
+    figh = 1 + 2.2*(1+npairs);  %inches tall: title + 2.2 in per tile row (4 pairs -> 12 in)
+    %figs(end+1) = figure('Name',ttl,'Color','w','Units','normalized','OuterPosition',[0.05 0.03 0.6 0.95]); %old: size depended on the screen
+    figs(end+1) = figure('Name',ttl,'Color','w','Units','inches','Position',[0.5 0.5 figw figh]); %#ok<AGROW>
     tl = tiledlayout(figs(end),1+npairs,3,'TileSpacing','compact','Padding','compact');
     title(tl,ttl,'Interpreter','none');
 
@@ -331,8 +337,16 @@ for fi = 1:numel(features)
 
     %save_png: <savedir>\<animal>_<area>_<comparename>_<feature>.png
     if save_png
-        exportgraphics(figs(end), fullfile(savedir, [animal '_' char(areaname) '_' comparename '_' char(feat) '.png']), 'Resolution', 150);
+        %exportgraphics(figs(end), fullfile(savedir, [animal '_' char(areaname) '_' comparename '_' char(feat) '.png']), 'Resolution', 150); %old: saved the on-screen size, which a small screen can shrink
+        %print at the fixed paper size instead, so the PNG is always figw x figh inches at 150 dpi
+        set(figs(end),'PaperUnits','inches','PaperPosition',[0 0 figw figh],'PaperPositionMode','manual');
+        print(figs(end), fullfile(savedir, [animal '_' char(areaname) '_' comparename '_' char(feat) '.png']), '-dpng', '-r150');
     end
+end
+
+%tell the user where the pngs went
+if save_png
+    disp(['PairedCond: saved ' num2str(numel(features)) ' png(s) to ' savedir])
 end
 end
 
