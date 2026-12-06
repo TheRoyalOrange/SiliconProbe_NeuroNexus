@@ -1689,11 +1689,11 @@ end
 
 %% Data Visualization: across animals, paired L vs LW per animal (box and whiskers)
 
-%Two columns, trial-to-trial and channel-to-channel correlation (whole probe), one row per trial set, from each animal's probe-level value (r): a box and whiskers over
-%the animals for L (black) and LW (green) of every pair, and each animal's L and LW points joined by a line (one colour
-%per animal, the same in every panel). Title per pair: the probe-level paired t-test and the channel-level mixed model p
+%Two columns, trial-to-trial and channel-to-channel correlation (whole probe), one row per trial set, from each
+%animal's probe-level value (r): a box and whiskers over the animals for L (dark grey) and LW (red) of every pair,
+%black outlines, and each animal's L and LW points joined by a grey line. Title per pair: the probe-level paired t-test and the channel-level mixed model p
 if plot_summary == 1
-    acols = lines(nmice); %one colour per animal
+    boxcols = [0.35 0.35 0.35; 0.85 0.10 0.10]; %L dark grey, LW red
     summets = ["All_TrialCorr","All_ChanCorr"]; %the two measures, always these (column order)
     sumnames = ["trial-to-trial correlation","channel-to-channel correlation (whole probe)"]; %their panel titles
     figure();
@@ -1705,7 +1705,6 @@ if plot_summary == 1
             ax = nexttile;
             hold(ax,'on')
             ttl = strings(npairs,1);
-            hA = gobjects(1,nmice); %one line per animal, for the legend
             xpos = zeros(1,2*npairs);
             xlab = strings(1,2*npairs);
             for j = 1:npairs
@@ -1719,15 +1718,15 @@ if plot_summary == 1
                 rLW = probe_animal.r_LW(rows);
 
                 %the boxes: the animals' spread in L and in LW (the points below show every animal, so no outlier marks)
-                boxchart(ax, xL*ones(numel(rL),1), rL, 'BoxFaceColor',[0 0 0], 'MarkerStyle','none', 'BoxWidth',0.6)
-                boxchart(ax, xLW*ones(numel(rLW),1), rLW, 'BoxFaceColor',[0 0.6 0], 'MarkerStyle','none', 'BoxWidth',0.6)
+                boxchart(ax, xL*ones(numel(rL),1), rL, 'BoxFaceColor',boxcols(1,:), 'BoxFaceAlpha',0.7, 'BoxEdgeColor','k', ...
+                    'BoxMedianLineColor','k', 'WhiskerLineColor','k', 'MarkerStyle','none', 'BoxWidth',0.6)
+                boxchart(ax, xLW*ones(numel(rLW),1), rLW, 'BoxFaceColor',boxcols(2,:), 'BoxFaceAlpha',0.7, 'BoxEdgeColor','k', ...
+                    'BoxMedianLineColor','k', 'WhiskerLineColor','k', 'MarkerStyle','none', 'BoxWidth',0.6)
 
-                %each animal's L and LW points, joined
-                for i = 1:numel(rows)
-                    m = find(mice == probe_animal.Animal_Name(rows(i)));
-                    hA(m) = plot(ax,[xL xLW],[rL(i) rLW(i)],'-o','Color',acols(m,:),'LineWidth',1.2,'MarkerSize',5, ...
-                        'MarkerFaceColor',acols(m,:));
-                end
+                %each animal's L and LW points, joined (all animals look the same)
+                plot(ax,[xL xLW],[rL rLW]','-','Color',[0.5 0.5 0.5],'LineWidth',1)
+                plot(ax,[xL*ones(numel(rL),1); xLW*ones(numel(rLW),1)],[rL; rLW],'o','MarkerSize',5, ...
+                    'MarkerEdgeColor','k','MarkerFaceColor','w')
 
                 %this pair's p values for the title
                 pbrow = stats_probe.Set == trialsets(s) & stats_probe.Metric == summets(k) & stats_probe.Pair == pairnames(j);
@@ -1740,11 +1739,6 @@ if plot_summary == 1
             set(ax,'TickLabelInterpreter','none')
             ylabel(ax,'mean r (probe level)')
             title(ax,[{char(sumnames(k) + " (" + trialsets(s) + " trials)")}; cellstr(ttl)],'Interpreter','none','FontSize',8)
-            if s == 1 && k == 1
-                hasline = isgraphics(hA);
-                lgd = legend(ax,hA(hasline),cellstr(mice(hasline)),'Interpreter','none');
-                lgd.Layout.Tile = 'east';
-            end
         end
     end
     if plotsave == 1
