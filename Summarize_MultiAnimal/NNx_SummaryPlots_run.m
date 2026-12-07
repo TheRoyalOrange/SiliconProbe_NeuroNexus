@@ -238,7 +238,7 @@ stimlabels_LWint_multi = ["LightOnly","WhiskerOnly"];
 %Which label's top shank is the centre column?
 alignlabel_LWint_multi = "LightOnly";
 
-%Star cells where LW and L differ? (Wilcoxon rank-sum, FDR, animals pooled)
+%Star cells where LW and L differ? (paired t-test across animals, at least 3 animals, FDR)
 do_stats_LWint_multi = 1;
     % 0 = no stats
     % 1 = test and star
@@ -265,6 +265,65 @@ save_png_LWint_multi = 0;
 
 
 %% Data Visualization: L vs LW before and with TTX, multi-animal (NNx_plotLWTTXCompare_multianimal)
+%% Data Visualization: paired conditions, multi-animal (NNx_plotPairedCond_intensitycompare_multianimal)
+%like the section above, but you pick the condition pairs: shanks of each animal re-centred on its
+%top shank for alignlabel (+/- 2 shanks), labels on top, then A, B and B - A heatmaps (shank x depth) per pair
+
+%Who is the data? (Animal_Name values)
+animals_paired_multi = [];
+    % [] = pick in a dialog
+    % e.g. ["20260423-p12","20260425-p14"]
+
+%Which region?
+region_paired_multi = [];
+    % [] = the only region of those animals, or a dialog
+
+%Which condition pairs? one row of the figure per pair, top to bottom: [column 1 (A), column 2 (B)]
+condpairs_paired_multi = [];
+    % [] = pick in two dialogs (column 1 conditions, then the same number of column 2 conditions, paired in list order)
+    % e.g. ["L_4" "LW_4"; "L_8" "LW_8"; "L_12" "LW_12"; "L_15" "LW_15"]  (light intensities)
+    % names must match Condition_Name exactly, or that tile is a black "No Data"
+
+%Which features?
+features_paired_multi = [];
+    % [] = pick in a dialog
+
+%Which two stimulus labels in the top row (columns 2 and 3)?
+stimlabels_paired_multi = ["Light","Whisker"];
+
+%Which label's top shank is the centre column?
+alignlabel_paired_multi = "Light";
+
+%Star cells where B and A differ? (paired t-test across animals, at least 3 animals, FDR)
+do_stats_paired_multi = 1;
+    % 0 = no stats
+    % 1 = test and star
+
+%Draw the stretched row lines on the A / B heatmaps?
+rowlines_paired_multi = 1;
+    % 0 = plain heatmaps
+    % 1 = row lines
+
+%Only keep some trials? ("<column> <op> <value>", all combined with AND)
+trialfilter_paired_multi = ["P1_MUAAUC > 100"];
+    % [] = keep everything
+    % e.g. ["P1_MUAAUC > 100"]
+
+%Save the figures as PNGs (+ a txt with the run info)? (asks for the file name)
+save_png_paired_multi = 1;
+    % 0 = just show them
+    % 1 = also save
+
+%What do you call this comparison? (goes in the titles and the default file name)
+comparename_paired_multi = [];
+    % [] = built from the condition names (L_* vs LW_* -> "LvsLW"), or "PairedCond"
+
+[figs_paired_multi, data_paired_multi] = NNx_plotPairedCond_intensitycompare_multianimal(animals_paired_multi, summaryTable, ...
+    region_paired_multi, condpairs_paired_multi, features_paired_multi, stimlabels_paired_multi, do_stats_paired_multi, ...
+    save_png_paired_multi, comparename_paired_multi, alignlabel_paired_multi, rowlines_paired_multi, trialfilter_paired_multi);
+
+
+
 %one figure per feature: same alignment as above, then L_8 / LW_8 before and with TTX, their ratios
 %and ratio comparisons. The table needs the L_8, LW_8, L_8_TTX, LW_8_TTX conditions
 

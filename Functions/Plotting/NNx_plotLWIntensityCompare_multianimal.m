@@ -25,16 +25,17 @@
 %       height (shape only; the colour gives the size). Column 3 = LW_<n> - L_<n> (each
 %       animal's difference first, then the mean; blue-white-red, one symmetric scale for
 %       the 4 tiles)
-%   Statistics (do_stats, column 3): per cell, the feature values of all chosen animals'
-%   trials at that position (animals pooled): Wilcoxon rank-sum test (ranksum) of LW_<n> vs
-%   L_<n> (unpaired, NaN ignored, at least min_trials per condition), Benjamini-Hochberg FDR
-%   over the tested cells of that tile (use_fdr). The adjusted p (q; raw p if use_fdr is
+%   Statistics (do_stats, column 3): per cell, a paired t-test across animals (ttest of each
+%   animal's LW_<n> - L_<n> difference of its per-position trial means vs 0; animals = the
+%   samples, not trials, so it tests what the heatmap shows). Only animals with both conditions
+%   at that position count (the n under the LW - L columns); cells with fewer than min_animals
+%   are not tested. Benjamini-Hochberg FDR over the tested cells of that tile (use_fdr). The adjusted p (q; raw p if use_fdr is
 %   false) is written in the centre of each tested cell; significant cells get stars above
 %   it (* q < 0.05, ** < 0.01, *** < 0.001). Tile title: "<significant>/<tested> *".
 %   A condition without rows for any chosen animal gives an all-black "No Data" tile (and
 %   "No Data" in that intensity's LW - L tile); animals missing a condition simply do not
 %   contribute to it. Every heatmap gives n = animals with data per column under its
-%   columns. Optional trial filter as in NNx_plotRankedShankRows.m. alpha, use_fdr, min_trials,
+%   columns. Optional trial filter as in NNx_plotRankedShankRows.m. alpha, use_fdr, min_animals,
 %   maxdepth and the paths are set at the top of the function. The figure title is short,
 %   "<region> Response to L vs LW: <feature> (n = <animals>)"; the run information (table,
 %   alignment, animals and top shanks, filter, row lines, statistics, colour scales) is in
@@ -61,7 +62,7 @@
 %     list dialog (multiple) of the measure columns with data
 %   stimlabels (string array, 1 x 2, optional) - ShankLabels for row 1 columns 2-3; default
 %     ["LightOnly","WhiskerOnly"]. Row 1 column 1 is the first label containing "Spon"
-%   do_stats (logical, optional) - true (default): LW vs L test per cell in column 3
+%   do_stats (logical, optional) - true (default): LW vs L paired t-test across animals per cell in column 3
 %   save_png (logical, optional) - true: also save each figure as a PNG (see Outputs);
 %     default false. Once features and region are known and before anything is plotted, a
 %     text box shows the whole default file name, n<number of animals>_<area>_LvsLW, to edit
@@ -102,7 +103,7 @@
 %   separate section that adds Chan_Shank / Chan_Depth / ShankRank_<score>; ProbeInfo labels
 %   from NNx_editProbeInfo_ChLabel_SponData.m / NNx_editProbeInfo_ChLabel_StimData.m. Single-animal
 %   version: NNx_plotLWIntensityCompare.m; heatmaps and statistics as NNx_plotRankedShankRows.m.
-%   MATLAB R2020b+ (nested tiledlayout); Statistics and Machine Learning Toolbox (ranksum).
+%   MATLAB R2020b+ (nested tiledlayout); Statistics and Machine Learning Toolbox (ttest).
 
 function [figs, data] = NNx_plotLWIntensityCompare_multianimal(animals, summaryTable, region, features, ...
     stimlabels, do_stats, save_png, alignlabel, rowlines, trialfilter)
@@ -113,7 +114,7 @@ intensities = [4 8 12 15];
 maxdepth = 3;       %rows: Chan_Depth 1..maxdepth
 alpha = 0.05;       %significance level
 use_fdr = true;     %Benjamini-Hochberg FDR correction across the tested cells of each LW - L tile
-min_trials = 3;     %minimum trials (non-NaN) per condition to test a cell
+min_animals = 3;    %minimum animals with both conditions in a cell to test it
 offsets = -2:2;     %columns: shanks relative to the top-ranked shank
 probeinfo_dir = 'E:\Roy\Processed Silicon Probe Data\ProbeInfo';
 savebase = 'E:\Roy\Processed Silicon Probe Data\BundledAnimalData\MultAnimal';
@@ -410,17 +411,16 @@ for fi = 1:numel(features)
         inten(n).nD = reshape(sum(any(~isnan(D),2),1), 1, 5);
         allLLW = [allLLW; inten(n).heatL(:); inten(n).heatLW(:)];
         allD = [allD; inten(n).heatD(:)];
-        %statistics (LW - L tile): per cell, rank-sum of the LW vs L trial values (animals pooled), FDR per tile
+        %statistics (LW - L tile): per cell, paired t-test across animals of each animal's LW - L mean (FDR per tile)
         inten(n).p = [];  inten(n).q = [];  inten(n).sig = [];
         if do_stats
             P = NaN(maxdepth,5);
             for r = 1:maxdepth
                 for c = 1:5
-                    atpos = T.Chan_Depth == r & T.col == c;
-                    xa = T.(feat)(atpos & T.Condition_Name == condL(n));   xa = xa(~isnan(xa));
-                    xb = T.(feat)(atpos & T.Condition_Name == condLW(n));  xb = xb(~isnan(xb));
-                    if numel(xa) >= min_trials && numel(xb) >= min_trials
-                        P(r,c) = ranksum(xa, xb);
+                    d = D(:,r,c);     %one LW - L difference per animal at this position
+                    d = d(~isnan(d)); %only animals with both conditions here
+                    if numel(d) >= min_animals
+                        [~,P(r,c)] = ttest(d); %paired t-test = one-sample t-test of the differences vs 0
                     end
                 end
             end
@@ -462,8 +462,8 @@ for fi = 1:numel(features)
         info(end+1) = "L / LW row lines: off";
     end
     if do_stats
-        info(end+1) = sprintf('LW - L statistics: per cell, rank-sum test of LW vs L trial values (animals pooled, at least %d trials each); number = %s; * < 0.05, ** < 0.01, *** < 0.001', ...
-            min_trials, ternary(use_fdr,'BH-FDR adjusted p over the cells of each tile','p'));
+        info(end+1) = sprintf('LW - L statistics: per cell, paired t-test across animals of each animal''s LW - L mean (at least %d animals); number = %s; * < 0.05, ** < 0.01, *** < 0.001', ...
+            min_animals, ternary(use_fdr,'BH-FDR adjusted p over the cells of each tile','p'));
     else
         info(end+1) = "LW - L statistics: off";
     end
