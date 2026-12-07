@@ -4,9 +4,10 @@
 %   Straight from the LFP files, for the kept channels of one probe (region), in L/LW condition pairs
 %   (condis_L(i) vs condis_LW(i)), across animals. Reworked 2026-12-06: the ACF and spectrum measures and the
 %   within- / between-shank channel correlations are gone (older versions in git history), the statistics are across animals in Fisher z.
-%     1) trial classes, on every good trial: rhythmic response (the trial's P2 oscillation power above its
-%        1/f background beats rhythm_null_prct of same-length pre-stim windows) and P1 response (the trial's
-%        P1 matches its channels' leave-one-out P1 template better than p1_null_prct of fake no-stim windows).
+%     1) trial classes, on every good trial, on one channel per animal (labelchan: kept channel 2 of the top shank
+%        for the first alignment label), each recording (file) its own reference: rhythmic response (P2 power in
+%        any of rhythm_bands > the file's pre-stim median + rhythm_mad_thr MAD) and P1 response (P1-window power,
+%        whole spectrum, > the file's fake no-stim windows' median + p1_mad_thr MAD).
 %        Compared L vs LW (stats_class, stats_class_glme) and used to make the "rhythmic" trial set.
 %     2) trial-to-trial correlation (corr_ms) per channel: each trial's mean Fisher z with the other trials
 %        of its group (how alike / time-locked the trials are; not ERP-removed)
@@ -28,9 +29,9 @@
 %
 % Inputs:
 %   User-set config (Setup section): mice, region, condis_L, condis_LW, tr_conditional_use, windows (P2_ms,
-%     corr_ms, ms), filter, spectrum for the trial classes (spec_fit_hz, line_hz, osc_hz, band_hw, all Hz), trial
-%     classes (rhythm_base_end_ms, P1_ms, p1_base_ms, fake_ms (ms), rhythm_null_prct, p1_null_prct (percentiles),
-%     chan_z_min (z)), shank_alignlabel (string, 1 x n, [] = dialog), statistics (min_animals, shank_maxdepth),
+%     corr_ms, ms), filter, line_hz (Hz, line-noise check), trial classes (rhythm_bands (Hz,
+%     bands x 2), rhythm_base_end_ms, P1_ms, p1_base_ms, fake_ms (ms), rhythm_mad_thr, p1_mad_thr (MADs),
+%     min_file_trials), shank_alignlabel (string, 1 x n, [] = dialog), statistics (min_animals, shank_maxdepth),
 %     toggles, heat_stimlabels (string, 1 x 2, [] = dialog). shank_alignlabel / heat_stimlabels are
 %     ProbeInfo.ShankLabels field names [inferred: shank_alignlabel must also be one of the shank scores kept in
 %     the "Shank scores" dialog, or there is no ShankRank_ column to centre on; the script stops if not]
@@ -62,14 +63,17 @@
 %   lfp_base (cell, animals x conditions) - (single, trials x nP2 x channels) pre-stim window of every good trial
 %   trinfo (cell, animals x conditions) - (double, trials x 2) Condition_FileNum, Trial (tr_keep value)
 %   ntrials, ntrials_all (double, animals x conditions) - good trials (the same, no filter any more); nrhythmic - rhythmic trials
-%   p1score, p1resp (cell, animals x conditions) - (trials x 1) P1 template score (mean z over the responsive
-%     channels) and true = P1 response, every good trial; p1null, p1chans (cell, 1 x animals), p1thr (1 x animals)
-%   rhythmscore, rhythmic (cell, animals x conditions) - (trials x 1) rhythm score (mean pre-stim z over the
-%     oscillating channels) and true = rhythmic response, every good trial; rhythmnull, oscchans (cell, animals x
-%     pairs), rhythmthr (animals x pairs)
+%   labelchan (double, 1 x animals) - place in chanlist{m} of the labelling channel, NaN = none (no trial classes)
+%   p1pow (cell, animals x conditions) - (trials x 1) P1-window power on labelchan, dB; p1fakepow (trials x nfake)
+%     the same at the fake stimulus times
+%   bandP2, bandBase (cell, animals x conditions) - (trials x bands) P2 / pre-stim band power on labelchan, dB
+%   p1score, p1resp (cell, animals x conditions) - (trials x 1) (P1 power - the file's fake-window median) / MAD and
+%     true = P1 response; NaN / false in files with < min_file_trials trials or animals without labelchan
+%   rhythmband (cell, animals x conditions) - (trials x bands) (P2 band power - the file's pre-stim median) / MAD;
+%     rhythmscore (trials x 1) its larger band, rhythmic (trials x 1) true = rhythmic response
 %   trialclass (table, one row per good trial) - Animal_Name, Condition_Name, Condition_FileNum, Trial, LvsLW,
 %     Pair, P1_Score, P1_Resp (0/1), Rhythm_Score, Rhythmic (0/1), TrialClass (Rhythmic+P1 / Rhythmic only /
-%     P1 only / Neither)
+%     P1 only / Neither), Rhythm_Score_<lo>to<hi> per band (e.g. Rhythm_Score_8to20)
 %   stats_class (table) - per pair x animal: L and LW counts (n, rhythmic, P1, both, neither), % rhythmic out of
 %     all trials and out of the P1-response trials, Fisher exact p of each L vs LW
 %   stats_class_glme (table) - per pair (>= 2 animals): fitglme(Rhythmic ~ Cond + (1|Animal), binomial) on the
@@ -106,7 +110,7 @@
 % Dependencies: NNx_BaseAnalysis*.m (LFP files, ProbeInfo); NNx_TrialRemove_Conditional(_callable).m
 %   (tr_remove mask format, tr_remove_conditional sets); ProbeInfo.ShankLabels from the channel/shank labelling
 %   scripts (shank alignment); NNx_plotPairedCond_intensitycompare_multianimal.m / NNx_plotLWTTXCompare_multianimal.m
-%   (heatplot); uipickfiles.m; Signal Processing Toolbox (butter, zp2sos, filtfilt, pwelch, freqz); Statistics Toolbox
+%   (heatplot); uipickfiles.m; Signal Processing Toolbox (butter, zp2sos, filtfilt, pwelch); Statistics Toolbox
 %   (corr, ttest, signrank, fitlme, anova, fishertest, fitglme); MATLAB R2022a+ (clim, tiledlayout).
 %
 
@@ -151,7 +155,7 @@ stim_onset = 5001; %sample of stimulus onset (0 ms) in stim_lfp_stimchunks, 1 kH
 P2_ms = [350 3000]; %ms post stimulus, P2 window: a trial's rhythm (trial classes) is measured here
 corr_ms = [1 3000]; %ms post stimulus, window for the trial-trial and channel-channel correlations
 
-%bandpass the LFP first? (slow drift inflates the correlations and the 1/f fits of the trial classes)
+%bandpass the LFP first? (slow drift inflates the correlations and the band powers of the trial classes)
 lfpfilt = 1;
     % 0 = raw LFP (each window is only demeaned)
     % 1 = zero-phase Butterworth bandpass of lfp_band, on a padded stretch so the window edges are clean
@@ -163,23 +167,21 @@ remove_erp = 0;
     % 0 = keep it (evoked + induced)
     % 1 = subtract each condition's mean trace from its trials (induced activity only)
 
-%%%Spectrum details (1/f background + oscillation power above it, P2 window, for the rhythm trial classes)%%%
-spec_fit_hz = [3 90]; %Hz, range the 1/f background is fit over (keep it inside lfp_band if lfpfilt = 1)
-line_hz = [48 52]; %Hz, line noise left out of everything spectral (50 Hz mains). One row per band, e.g. [48 52; 98 102]
-osc_hz = [3 45]; %Hz, where to look for each channel's oscillation band
-band_hw = 2; %Hz, half width of that band (peak +/- band_hw)
+line_hz = [48 52]; %Hz, mains line noise (50 Hz), for the line-noise check in the report
 
 %%%Trial classes (rhythmic response? P1 response?)%%%
-%(rhythmic = the P2 oscillation power beats the same measure on a same-length pre-stim window, see Data Analysis: trial classes)
+%(called on one channel per animal, kept channel 2 of the top shank for shank_alignlabel; each recording is its own
+%reference: rhythmic = P2 band power above that file's pre-stim windows, P1 = P1-window power above its fake windows)
 %the statistics always run twice: on every good trial (main result), then on the rhythmic trials only
 %("given a rhythmic response", a conditional result)
 rhythm_base_end_ms = -50; %ms, the pre-stim window ends here and is as long as P2_ms (-2700 to -50 ms)
-rhythm_null_prct = 95; %a trial is rhythmic when its score beats this percentile of the pre-stim scores (~1 window per trial, so 99 is too noisy)
+rhythm_bands = [8 20; 25 45]; %Hz, one band per row: a trial is rhythmic if its P2 power is up in any of them
+rhythm_mad_thr = 2; %rhythmic = P2 band power more than this many MADs above the file's pre-stim median
 P1_ms = [75 350]; %ms post stimulus, P1 response window (same as the summary script)
 p1_base_ms = 200; %ms just before the (real or fake) stimulus, the P1 is measured from its mean
 fake_ms = -4400:350:-400; %ms, fake stimulus times in the pre-stim baseline for the P1 no-stim reference
-p1_null_prct = 99; %a trial has a P1 response when its score beats this percentile of the fake no-stim scores
-chan_z_min = 1; %a channel counts as oscillating / responding when its typical (median) trial z is at least this
+p1_mad_thr = 1.5; %P1 response = P1-window power more than this many MADs above the file's fake-window median
+min_file_trials = 5; %a file with fewer good trials gets no trial classes (too few for its own reference)
 
 %%%Shank alignment (heatmaps AND the shank-level statistics)%%%
 %Which label's top shank is the centre column? (a ShankLabels score; several = one set of shank stats + heatmaps each)
@@ -421,6 +423,24 @@ for m = 1:nmice
 end
 clear SL
 
+%each animal's labelling channel (the trial classes are called on it): kept channel 2 of the top shank for the first
+%alignment label, or the shank's only kept channel
+labelchan = nan(1,nmice); %place in chanlist{m}, NaN = no top shank (no trial classes for that animal)
+ka = find(rankcols == alignlabels(1));
+for m = 1:nmice
+    onshank = find(chrank{m}(:,ka) == 1); %the top shank's kept channels
+    if isempty(onshank)
+        run_notes(end+1) = mice(m) + ": no top shank for " + alignlabels(1) + ", no labelling channel, no trial classes"; %#ok<SAGROW>
+        continue
+    end
+    [~,o] = sort(chrow{m}(onshank)); %top to bottom
+    onshank = onshank(o);
+    if numel(onshank) == 1
+        run_notes(end+1) = mice(m) + ": the top shank has 1 kept channel, the trial classes use it"; %#ok<SAGROW>
+    end
+    labelchan(m) = onshank(min(2,numel(onshank)));
+end
+
 
 %% Data Extraction: load the good trials of every file
 
@@ -449,8 +469,8 @@ nfake = numel(fake_ms);
 
 lfp = cell(nmice,ncond); %{animal x condition} [trials x keep_ms x kept channels], uV, single
 lfp_base = cell(nmice,ncond); %{animal x condition} [trials x nP2 x kept channels] pre-stim window, uV, single
-p1w = cell(nmice,ncond); %{animal x condition} [trials x P1 samples x kept channels] P1 minus the mean just before the stimulus
-p1fake = cell(nmice,ncond); %{animal x condition} [(trials*fake windows) x P1 samples x kept channels] the same at the fake times
+p1pow = cell(nmice,ncond); %{animal x condition} [trials x 1] P1-window power on the labelling channel, dB
+p1fakepow = cell(nmice,ncond); %{animal x condition} [trials x fake windows] the same at the fake stimulus times, dB
 trinfo = cell(nmice,ncond); %{animal x condition} [trials x 2] Condition_FileNum, Trial
 filesused = strings(0,4); %animal, condition, file, trials left out by tr_conditional_use (for the report)
 
@@ -502,15 +522,23 @@ for con = 1:ncond
 
         lfp{m,con} = cat(1, lfp{m,con}, single(dat(:,inkeep,:))); %pool the files of the same animal + condition
         lfp_base{m,con} = cat(1, lfp_base{m,con}, single(dat(:,inbase,:)));
-        p1w{m,con} = cat(1, p1w{m,con}, single(dat(:,inp1,:) - mean(dat(:,inp1base,:),2)));
-        nf = zeros(ntr,nfake,numel(inp1),nch,'single'); %[trials x fake windows x P1 samples x channels]
-        for f = 1:nfake
-            fw = t_load >= fake_ms(f) + P1_ms(1) & t_load <= fake_ms(f) + P1_ms(2); %fake P1 window
-            fb = t_load > fake_ms(f) - p1_base_ms & t_load <= fake_ms(f); %and just before it
-            nf(:,f,:,:) = reshape(dat(:,fw,:) - mean(dat(:,fb,:),2), ntr, 1, numel(inp1), nch);
+        %P1 power on the labelling channel (whole spectrum = mean square of the window minus the mean just before),
+        %at the stimulus and at every fake stimulus time
+        np1 = nan(ntr,1);
+        nfk = nan(ntr,nfake);
+        lc = labelchan(m);
+        if isnan(lc) == false
+            x = dat(:,inp1,lc) - mean(dat(:,inp1base,lc),2); %[trials x P1 samples]
+            np1 = 10*log10(mean(x.^2,2));
+            for f = 1:nfake
+                fw = t_load >= fake_ms(f) + P1_ms(1) & t_load <= fake_ms(f) + P1_ms(2); %fake P1 window
+                fb = t_load > fake_ms(f) - p1_base_ms & t_load <= fake_ms(f); %and just before it
+                x = dat(:,fw,lc) - mean(dat(:,fb,lc),2);
+                nfk(:,f) = 10*log10(mean(x.^2,2));
+            end
         end
-        p1fake{m,con} = cat(1, p1fake{m,con}, reshape(nf, [], numel(inp1), nch));
-        clear nf
+        p1pow{m,con} = cat(1, p1pow{m,con}, np1);
+        p1fakepow{m,con} = cat(1, p1fakepow{m,con}, nfk);
         trinfo{m,con} = cat(1, trinfo{m,con}, [repmat(condiFileNum{con}(file),numel(trs),1) trs]);
         filesused(end+1,:) = [mice(m) string(condis{con}) string(superCondis_dir{con}{file}) string(nexcl)]; %#ok<SAGROW>
         clear dat
@@ -545,309 +573,113 @@ else
 end
 
 
-%% Data Analysis: spectrum of every trial (P2 + a same-length pre-stim window), 1/f background, oscillation power
+%% Data Analysis: rhythm band power of every trial on the labelling channel (P2 and the pre-stim window)
 
-%An oscillation is a bump in the power spectrum sitting on the smooth 1/f background. The background gets
-%fit with the knee model (like FOOOF: log10 power = b - log10(k + f^exponent)), first on every point, then
-%again on only the points at or under that first fit, so the bumps don't drag it up. Oscillation power =
-%how far the spectrum sits above the background, in dB. A change in the background's slope goes into the
-%exponent instead of faking a rhythm.
-%Each channel gets ONE band per pair: the biggest bump of L + LW pooled (picked without knowing which trial
-%is which), peak +/- band_hw. L and LW trials are both measured in that same band.
-%The same is done on a pre-stim window as long as P2 (ending at rhythm_base_end_ms), so each trial's rhythm can be
-%held up against what the channel does before any stimulus (Data Analysis: trial classes). Uses EVERY good trial;
-%the spectrum only feeds the trial classes
-disp('Spectrum: fitting the 1/f background of every trial and channel (P2 and pre-stim)')
+%On each animal's labelling channel (labelchan) only: every trial's power spectrum (Welch, 1 s Hann segments) over the
+%P2 window and over a same-length pre-stim window (ending at rhythm_base_end_ms), and the plain power in each band of
+%rhythm_bands (mean power in the band, dB). Nothing is fit: the trial classes hold the P2 band powers up against the
+%same recording's pre-stim ones. The line-noise check (linedb, report only) runs on every channel
+disp('Rhythm: band power of every trial (P2 and pre-stim)')
 tic
 spec_win = 1000; %samples (= ms) per Welch segment -> 1 Hz steps, 4 half-overlapping segments in the P2 window
 [~,spec_f] = pwelch(zeros(nP2,1),hann(spec_win),spec_win/2,spec_win,1000); %frequencies, Hz
-if lfpfilt == 1
-    filtpow = abs(lfp_g * freqz(lfp_sos,spec_f,1000)).^4; %power the bandpass took (filtfilt runs it twice -> |H|^4), divided back out below
-else
-    filtpow = ones(size(spec_f));
+nband = size(rhythm_bands,1);
+inrb = zeros(numel(spec_f),nband); %[freqs x bands] 1 = in the band
+for b = 1:nband
+    inrb(:,b) = spec_f >= rhythm_bands(b,1) & spec_f <= rhythm_bands(b,2);
 end
-notline = true(size(spec_f)); %leave the line noise out
-for i = 1:size(line_hz,1)
-    notline(spec_f >= line_hz(i,1) & spec_f <= line_hz(i,2)) = false;
-end
-fsel = find(spec_f >= spec_fit_hz(1) & spec_f <= spec_fit_hz(2) & notline); %rows of spec_f the background is fit on
-fitf = spec_f(fsel); %Hz
-nfit = numel(fitf);
-oscm = fitf >= osc_hz(1) & fitf <= osc_hz(2); %where to look for each channel's band (within fitf)
-fosc = fitf(oscm);
 iline = find(abs(spec_f - mean(line_hz(1,:))) < 0.5); %line frequency bin (50 Hz)
 nbline = abs(spec_f - spec_f(iline)) >= 3 & abs(spec_f - spec_f(iline)) <= 6; %its neighbours, 3-6 Hz either side
 
-%every trial's spectrum, P2 and pre-stim
-specP = cell(nmice,ncond); %{animal x condition} [trials x fitf x channels] log10 P2 power, filter gain divided out
-specPbase = cell(nmice,ncond); %{animal x condition} [trials x fitf x channels] the same for the pre-stim window
+bandP2 = cell(nmice,ncond); %{animal x condition} [trials x bands] dB, P2 window, labelling channel
+bandBase = cell(nmice,ncond); %{animal x condition} [trials x bands] dB, pre-stim window, labelling channel
 linedb = cell(nmice,ncond); %{animal x condition} [trials x channels] line-noise spike over its neighbours, dB
 for m = 1:nmice
     nch = numel(chanlist{m});
+    lc = labelchan(m);
     for con = 1:ncond
         if ntrials(m,con) == 0
             continue
         end
-        specP{m,con} = zeros(ntrials(m,con),nfit,nch,'single');
-        specPbase{m,con} = zeros(ntrials(m,con),nfit,nch,'single');
         linedb{m,con} = zeros(ntrials(m,con),nch);
+        bandP2{m,con} = nan(ntrials(m,con),nband);
+        bandBase{m,con} = nan(ntrials(m,con),nband);
+
+        %every channel's P2 spectrum for the line-noise check; the labelling channel's also gives its band powers
         for ch = 1:nch
             x = double(lfp_ind{m,con}(:,P2idx,ch))'; %[P2 samples x trials], pwelch works down columns
-            x = x - mean(x,1); %demean each trial's window
-            Pw = pwelch(x,hann(spec_win),spec_win/2,spec_win,1000) ./ filtpow; %[freqs x trials]
-            specP{m,con}(:,:,ch) = log10(Pw(fsel,:))';
+            Pw = pwelch(x - mean(x,1),hann(spec_win),spec_win/2,spec_win,1000); %[freqs x trials]
             linedb{m,con}(:,ch) = 10*log10(Pw(iline,:) ./ mean(Pw(nbline,:),1))';
-            x = double(lfp_base{m,con}(:,:,ch))'; %same for the pre-stim window
-            x = x - mean(x,1);
-            Pw = pwelch(x,hann(spec_win),spec_win/2,spec_win,1000) ./ filtpow;
-            specPbase{m,con}(:,:,ch) = log10(Pw(fsel,:))';
+            if ch == lc
+                bandP2{m,con} = 10*log10((Pw' * inrb) ./ sum(inrb,1)); %mean power in each band
+            end
+        end
+
+        %the same band powers on the pre-stim window
+        if isnan(lc) == false
+            x = double(lfp_base{m,con}(:,:,lc))';
+            Pw = pwelch(x - mean(x,1),hann(spec_win),spec_win/2,spec_win,1000);
+            bandBase{m,con} = 10*log10((Pw' * inrb) ./ sum(inrb,1));
         end
     end
 end
-
-%L + LW pooled spectrum of each channel (every trial of the pair), for the shared band. Mean in power, then log
-specpool = cell(nmice,npairs); %{animal x pair} [channels x fitf] log10 power
-for m = 1:nmice
-    for j = 1:npairs
-        if sum(ntrials(m,grpconds{j,1})) == 0 || sum(ntrials(m,grpconds{j,2})) == 0 %pair is missing L or LW
-            continue
-        end
-        S = cat(1, specP{m,[grpconds{j,:}]}); %[trials of the pair x fitf x channels]
-        specpool{m,j} = log10(reshape(mean(10.^double(S),1),nfit,[]))';
-    end
-end
-clear S
-
-%the background fit, written once so every fit uses the very same steps. q = [b sqrt(k) exponent], k = q(2)^2 >= 0
-apmodel = @(q,f) q(1) - log10(q(2)^2 + f.^q(3)); %knee 1/f model, log10 power
-fitopts = optimset('Display','off','MaxFunEvals',3000,'MaxIter',3000);
-apfit1 = @(lp,q0) fminsearch(@(q) sum((lp - apmodel(q,fitf)).^2), q0, fitopts); %fit every point
-aprefit = @(lp,q1) fminsearch(@(q) sum((lp - apmodel(q,fitf)).^2 .* (lp - apmodel(q1,fitf) <= 0)), q1, fitopts); %refit on the points on or under the first fit q1
-apstart = @(c,lp) [lp(end) + log10(8^(-c(1)) + fitf(end)^(-c(1))), sqrt(8^(-c(1))), -c(1)]; %start from a straight line (c = polyfit of log-log): knee at 8 Hz, top end lined up
-
-%pooled fits first (straight-line start)
-appq_pool = cell(nmice,npairs); %{animal x pair} [channels x 3]
-for m = 1:nmice
-    for j = 1:npairs
-        if isempty(specpool{m,j})
-            continue
-        end
-        appq_pool{m,j} = nan(size(specpool{m,j},1),3);
-        for ch = 1:size(specpool{m,j},1)
-            lp = specpool{m,j}(ch,:)'; %log10 power of this spectrum
-            if all(isfinite(lp)) %flat channels stay NaN
-                appq_pool{m,j}(ch,:) = aprefit(lp, apfit1(lp, apstart(polyfit(log10(fitf),lp,1),lp)));
-            end
-        end
-    end
-end
-
-%then every trial, P2 and pre-stim (started from its channel's pooled fit, so they settle fast)
-appq_tr = cell(nmice,ncond); %{animal x condition} [trials x channels x 3] P2 fits
-appq_trbase = cell(nmice,ncond); %{animal x condition} [trials x channels x 3] pre-stim fits
-for m = 1:nmice
-    nch = numel(chanlist{m});
-    for con = 1:ncond
-        if ntrials(m,con) == 0 || isempty(appq_pool{m,condpair(con)})
-            continue
-        end
-        for kind = 1:2
-            if kind == 1
-                S = specP{m,con};
-            else
-                S = specPbase{m,con};
-            end
-            Q = nan(ntrials(m,con),nch,3);
-            for ch = 1:nch
-                q0 = appq_pool{m,condpair(con)}(ch,:);
-                if isnan(q0(1))
-                    continue
-                end
-                for tr = 1:ntrials(m,con)
-                    lp = double(S(tr,:,ch))';
-                    if all(isfinite(lp))
-                        Q(tr,ch,:) = aprefit(lp, apfit1(lp,q0));
-                    end
-                end
-            end
-            if kind == 1
-                appq_tr{m,con} = Q;
-            else
-                appq_trbase{m,con} = Q;
-            end
-        end
-    end
-end
-clear S Q
-
-%each channel's shared band (biggest bump of the pooled spectrum above its background)
-specband = cell(nmice,npairs); %{animal x pair} [channels x 1] centre of each channel's shared band, Hz
-for m = 1:nmice
-    for j = 1:npairs
-        if isempty(appq_pool{m,j})
-            continue
-        end
-        specband{m,j} = nan(numel(chanlist{m}),1);
-        for ch = 1:numel(chanlist{m})
-            if isnan(appq_pool{m,j}(ch,1)) == false
-                r = specpool{m,j}(ch,:)' - apmodel(appq_pool{m,j}(ch,:),fitf); %pooled spectrum above its background
-                ro = r(oscm);
-                [~,im] = max(ro);
-                specband{m,j}(ch) = fosc(im);
-            end
-        end
-        if any(specband{m,j} == fosc(1) | specband{m,j} == fosc(end))
-            run_notes(end+1) = mice(m) + ", " + pairnames(j) + ": " + sum(specband{m,j} == fosc(1) | specband{m,j} == fosc(end)) + ...
-                " channels have their spectrum band at the edge of osc_hz (no real bump?)"; %#ok<SAGROW>
-        end
-    end
-end
-
-%every trial's oscillation power in its channel's shared band, P2 and pre-stim (dB above the trial's own background)
-oscP2 = cell(nmice,ncond); %{animal x condition} [trials x channels] dB
-oscBase = cell(nmice,ncond); %{animal x condition} [trials x channels] dB
-for m = 1:nmice
-    nch = numel(chanlist{m});
-    for con = 1:ncond
-        if isempty(appq_tr{m,con})
-            continue
-        end
-        j = condpair(con);
-        oscP2{m,con} = nan(ntrials(m,con),nch);
-        oscBase{m,con} = nan(ntrials(m,con),nch);
-        for ch = 1:nch
-            inband = abs(fitf - specband{m,j}(ch)) <= band_hw; %all false (-> NaN) if the channel has no band
-            for tr = 1:ntrials(m,con)
-                q = reshape(appq_tr{m,con}(tr,ch,:),1,3);
-                if isnan(q(1)) == false
-                    oscP2{m,con}(tr,ch) = 10*mean(double(specP{m,con}(tr,inband,ch))' - apmodel(q,fitf(inband)));
-                end
-                q = reshape(appq_trbase{m,con}(tr,ch,:),1,3);
-                if isnan(q(1)) == false
-                    oscBase{m,con}(tr,ch) = 10*mean(double(specPbase{m,con}(tr,inband,ch))' - apmodel(q,fitf(inband)));
-                end
-            end
-        end
-    end
-end
-clear specPbase
+clear x Pw
 elapsed_time = toc;
-fprintf('Spectrum execution time: %.2f seconds\n', elapsed_time);
+fprintf('Rhythm execution time: %.2f seconds\n', elapsed_time);
 
 
-%% Data Analysis: P1 response of each trial (template match vs fake no-stim windows)
+%% Data Analysis: trial classes (rhythmic response? P1 response?), per recording on the labelling channel
 
-%Does the trial have a P1 response at all? Each channel's P1 (P1_ms, minus the mean of the p1_base_ms before the
-%stimulus) is held up against that channel's average P1 waveform (the template), made from the animal's OTHER
-%trials (all its loaded conditions pooled, so the trial can't match itself). The same is done at fake stimulus
-%times in the pre-stim baseline (fake_ms): how well the template matches when nothing happened. It's the SHAPE
-%that counts: a big spontaneous event only lines up with the template by chance (either sign), whereas just
-%counting big deflections got fooled by probe-wide spontaneous events. Matches are in units of the no-stim
-%spread (z); responsive channels = typical (median) trial z >= chan_z_min; trial score = mean z over them;
-%P1 response = beats p1_null_prct of the fake windows' scores
-disp('P1: matching every trial to its channels'' P1 templates')
-tic
-p1score = cell(nmice,ncond); %{animal x condition} [trials x 1] mean template z over the responsive channels
-p1resp = cell(nmice,ncond); %{animal x condition} [trials x 1] true = P1 response
-p1null = cell(1,nmice); %{animal} [fake windows x 1] the same score on the fake no-stim windows
-p1thr = nan(1,nmice); %p1_null_prct of p1null
-p1chans = cell(1,nmice); %{animal} [channels x 1] true = responsive channel
-for m = 1:nmice
-    cs = find(ntrials(m,:) > 0);
-    for con = cs
-        p1score{m,con} = nan(ntrials(m,con),1);
-        p1resp{m,con} = false(ntrials(m,con),1);
-    end
-    if isempty(cs)
-        continue
-    end
-    nch = numel(chanlist{m});
-    W = double(cat(1, p1w{m,cs})); %[all the animal's trials x P1 samples x channels]
-    Fk = double(cat(1, p1fake{m,cs})); %[all its fake windows x P1 samples x channels]
-    Wsum = sum(W,1); %for the leave-one-out templates
-    z = zeros(size(W,1),nch); %[trials x channels]
-    zn = zeros(size(Fk,1),nch); %[fake windows x channels]
-    for ch = 1:nch
-        tm = Wsum(1,:,ch); %template from every trial, for the fake windows
-        nproj = Fk(:,:,ch) * (tm / norm(tm))'; %[fake windows x 1]
-        tmloo = Wsum(1,:,ch) - W(:,:,ch); %[trials x P1 samples] each trial's template without itself
-        proj = sum(W(:,:,ch) .* tmloo, 2) ./ vecnorm(tmloo,2,2); %[trials x 1]
-        z(:,ch) = proj / std(nproj); %in units of the no-stim spread
-        zn(:,ch) = nproj / std(nproj);
-    end
-    p1chans{m} = median(z,1)' >= chan_z_min;
-    if any(p1chans{m}) == false
-        run_notes(end+1) = mice(m) + ": no channel with a typical P1 z >= chan_z_min, no P1 responses called"; %#ok<SAGROW>
-        continue
-    end
-    sc = mean(z(:,p1chans{m}),2);
-    p1null{m} = mean(zn(:,p1chans{m}),2);
-    p1thr(m) = prctile(p1null{m}, p1_null_prct);
-    %back to the conditions (same order they were stacked in)
-    row = 0;
-    for con = cs
-        idx = row + (1:ntrials(m,con));
-        p1score{m,con} = sc(idx);
-        p1resp{m,con} = sc(idx) > p1thr(m);
-        row = row + ntrials(m,con);
-    end
-end
-clear p1w p1fake W Fk Wsum tmloo
-elapsed_time = toc;
-fprintf('P1 execution time: %.2f seconds\n', elapsed_time);
-
-
-%% Data Analysis: trial classes (rhythmic response? P1 response?)
-
-%Rhythmic RESPONSE: per animal x pair, each channel's P2 oscillation power (oscP2) in z units of its pre-stim
-%oscillation power (oscBase: same band, same window length, all the pair's L and LW trials pooled). Oscillating
-%channels = typical (median) trial z >= chan_z_min, L + LW pooled. Trial score = mean z over them. The same score
-%on every pre-stim window is the no-stimulus reference: a trial is rhythmic when it beats rhythm_null_prct of those
-rhythmscore = cell(nmice,ncond); %{animal x condition} [trials x 1] mean z over the oscillating channels
+%Each recording (file) is its own reference, in case things change across the session, and everything is on the
+%animal's labelling channel (kept channel 2 of its top shank for the first alignment label). A file with fewer than
+%min_file_trials trials gets no calls (too few for a reference).
+%Rhythmic: each band's P2 power in units of the file's pre-stim windows (one per trial): (power - median) / MAD.
+%Rhythmic = above rhythm_mad_thr in either band.
+%P1 response: the power of the trial's P1 window (whole spectrum = mean square, after taking off the mean of the
+%p1_base_ms before the stimulus, worked out at loading) in units of the same power at the file's fake stimulus times
+%(nfake per trial): (power - median) / MAD. P1 response = above p1_mad_thr. Power ignores the P1's shape and sign, so
+%a spontaneous deflection as big as a P1 counts the same: the file's fake windows set the bar
+rhythmband = cell(nmice,ncond); %{animal x condition} [trials x bands] (P2 band power - pre-stim median) / MAD
+rhythmscore = cell(nmice,ncond); %{animal x condition} [trials x 1] the larger band score
 rhythmic = cell(nmice,ncond); %{animal x condition} [trials x 1] true = rhythmic response
-rhythmnull = cell(nmice,npairs); %{animal x pair} [pre-stim windows x 1] the same score on the pre-stim windows
-rhythmthr = nan(nmice,npairs); %rhythm_null_prct of rhythmnull
-oscchans = cell(nmice,npairs); %{animal x pair} [channels x 1] true = oscillating channel
+p1score = cell(nmice,ncond); %{animal x condition} [trials x 1] (P1 power - fake-window median) / MAD
+p1resp = cell(nmice,ncond); %{animal x condition} [trials x 1] true = P1 response
 for m = 1:nmice
     for con = find(ntrials(m,:) > 0)
-        rhythmscore{m,con} = nan(ntrials(m,con),1);
-        rhythmic{m,con} = false(ntrials(m,con),1);
-    end
-    for j = 1:npairs
-        if isempty(appq_pool{m,j}) %pair is missing L or LW
-            continue
+        n = ntrials(m,con);
+        rhythmband{m,con} = nan(n,nband);
+        p1score{m,con} = nan(n,1);
+        if isnan(labelchan(m)) == false
+
+            %one recording at a time
+            for f = unique(trinfo{m,con}(:,1))'
+                infile = trinfo{m,con}(:,1) == f; %[trials x 1] this file's trials
+                if sum(infile) < min_file_trials
+                    run_notes(end+1) = mice(m) + " " + condis{con} + " file " + f + ": only " + sum(infile) + ...
+                        " trials, too few for its own reference, no calls"; %#ok<SAGROW>
+                    continue
+                end
+
+                %rhythm: each band's P2 power against the file's pre-stim powers
+                B = bandBase{m,con}(infile,:); %[file trials x bands] dB
+                rhythmband{m,con}(infile,:) = (bandP2{m,con}(infile,:) - median(B,1)) ./ mad(B,1,1);
+
+                %P1: the P1-window power against the file's fake windows
+                Fk = p1fakepow{m,con}(infile,:); %[file trials x fake windows] dB
+                p1score{m,con}(infile) = (p1pow{m,con}(infile) - median(Fk(:))) / mad(Fk(:),1);
+            end
         end
-        cs = [grpconds{j,:}];
-        cs = cs(ntrials(m,cs) > 0);
-        A = cat(1, oscP2{m,cs}); %[trials of the pair x channels] dB, P2
-        B = cat(1, oscBase{m,cs}); %[trials of the pair x channels] dB, pre-stim
-        mu = mean(B,1,'omitnan');
-        sd = std(B,0,1,'omitnan');
-        zA = (A - mu) ./ sd; %P2 in pre-stim z units
-        zB = (B - mu) ./ sd;
-        oscchans{m,j} = median(zA,1,'omitnan')' >= chan_z_min;
-        if any(oscchans{m,j}) == false
-            run_notes(end+1) = mice(m) + ", " + pairnames(j) + ": no channel whose P2 rhythm typically beats its pre-stim by chan_z_min, no rhythmic trials"; %#ok<SAGROW>
-            continue
-        end
-        sc = mean(zA(:,oscchans{m,j}),2,'omitnan');
-        rhythmnull{m,j} = mean(zB(:,oscchans{m,j}),2,'omitnan');
-        rhythmthr(m,j) = prctile(rhythmnull{m,j}, rhythm_null_prct);
-        row = 0;
-        for con = cs
-            idx = row + (1:ntrials(m,con));
-            rhythmscore{m,con} = sc(idx);
-            rhythmic{m,con} = sc(idx) > rhythmthr(m,j);
-            row = row + ntrials(m,con);
-        end
+        rhythmscore{m,con} = max(rhythmband{m,con},[],2); %NaN when the file got no calls
+        rhythmic{m,con} = rhythmscore{m,con} > rhythm_mad_thr;
+        p1resp{m,con} = p1score{m,con} > p1_mad_thr;
     end
 end
-clear A B zA zB
+clear B Fk
 
-%one row per good trial (all of them, before the filter): which class is it?
+%one row per good trial: which class is it?
 classnames = ["Rhythmic+P1","Rhythmic only","P1 only","Neither"];
 tc_an = strings(0,1); tc_cn = strings(0,1); tc_lvslw = strings(0,1); tc_pair = strings(0,1);
-tc_fnum = []; tc_tr = []; tc_p1s = []; tc_p1 = []; tc_rs = []; tc_rh = [];
+tc_fnum = []; tc_tr = []; tc_p1s = []; tc_p1 = []; tc_rs = []; tc_rh = []; tc_rb = zeros(0,nband);
 for m = 1:nmice
     for con = find(ntrials(m,:) > 0)
         n = ntrials(m,con);
@@ -865,13 +697,17 @@ for m = 1:nmice
         tc_p1 = [tc_p1; p1resp{m,con}]; %#ok<AGROW>
         tc_rs = [tc_rs; rhythmscore{m,con}]; %#ok<AGROW>
         tc_rh = [tc_rh; rhythmic{m,con}]; %#ok<AGROW>
+        tc_rb = [tc_rb; rhythmband{m,con}]; %#ok<AGROW>
     end
 end
 tc_class = classnames(1 + 2*(tc_rh == 0) + (tc_p1 == 0))'; %rhythmic+P1, rhythmic only, P1 only, neither
 trialclass = table(tc_an,tc_cn,tc_fnum,tc_tr,tc_lvslw,tc_pair,tc_p1s,double(tc_p1),tc_rs,double(tc_rh),tc_class, ...
     'VariableNames',["Animal_Name","Condition_Name","Condition_FileNum","Trial","LvsLW","Pair","P1_Score","P1_Resp", ...
     "Rhythm_Score","Rhythmic","TrialClass"]);
-clear tc_an tc_cn tc_lvslw tc_pair tc_fnum tc_tr tc_p1s tc_p1 tc_rs tc_rh tc_class
+for b = 1:nband
+    trialclass.("Rhythm_Score_" + rhythm_bands(b,1) + "to" + rhythm_bands(b,2)) = tc_rb(:,b); %each band's score, to see which one did it
+end
+clear tc_an tc_cn tc_lvslw tc_pair tc_fnum tc_tr tc_p1s tc_p1 tc_rs tc_rh tc_rb tc_class
 
 %L vs LW: how often rhythmic, out of all trials and out of the P1-response trials only (the second one doesn't
 %care how often the animal responds at all). Fisher exact per animal x pair
@@ -935,8 +771,6 @@ clear gl_pair gl_nan gl_ntr gl_or gl_lo gl_hi gl_p T
 %good trials per animal x condition, kept for the report (every good trial is analyzed now, no filter)
 ntrials_all = ntrials; %[animals x conditions]
 
-%the spectrum numbers only fed the trial classes, so free that memory
-clear specP appq_tr appq_trbase oscP2 oscBase
 
 
 %% Data Analysis: trial-to-trial correlation within each channel (corr_ms window)
@@ -1796,10 +1630,9 @@ end
 %(Rhythmic+P1, Rhythmic only, P1 only, Neither), also shown in the strip beside the trials.
 %Click the figure first, then the keys:
 %   left / right = file (animal by animal, pair by pair, L file(s) then LW file(s))
-%   up / down = channel (shank by shank, top to bottom; a new animal starts on kept channel 2 of its top shank for
-%   the first alignment label)
-%The probe map shows the channel you're looking at (black), the channels the rhythm call used for this pair (darker
-%grey) and the ones the P1 call used (+); x = removed. Scale: fixed per animal x channel over all its trials, so files
+%   up / down = channel (shank by shank, top to bottom; a new animal starts on its labelling channel, the one its
+%   trial classes are called on)
+%The probe map shows the channel you're looking at (black) and the labelling channel (darker grey); x = removed. Scale: fixed per animal x channel over all its trials, so files
 %compare at real sizes (scale bar on the right). The figure is key-driven, so it isn't saved. Keys don't work while
 %zoom / pan is on
 if plot_trialview == 1
@@ -1825,18 +1658,12 @@ if plot_trialview == 1
         end
     end
 
-    %each animal's start channel: kept channel 2 of its top shank for the first alignment label (else the shank's first)
-    kr = find(rankcols == alignlabels(1));
+    %each animal starts on its labelling channel (the one its trial classes come from), else on its first channel
     startpos = ones(1,nmice); %place in chorder{m}
     for m = 1:nmice
-        top = chshank{m}(find(chrank{m}(:,kr) == 1,1));
-        if isempty(top)
-            continue
+        if isnan(labelchan(m)) == false
+            startpos(m) = find(chorder{m} == labelchan(m));
         end
-        onshank = find(chshank{m} == top);
-        [~,o] = sort(chrow{m}(onshank)); %top to bottom
-        onshank = onshank(o);
-        startpos(m) = find(chorder{m} == onshank(min(2,numel(onshank))));
     end
 
     %everything the keys need, kept with the figure (the big arrays aren't copied unless changed)
@@ -1855,9 +1682,7 @@ if plot_trialview == 1
     for m = 1:nmice
         ud.pmaps{m} = pinfos{m}.ProbeMaps{mouseProbe(m)};
     end
-    ud.oscchans = oscchans;
-    ud.p1chans = p1chans;
-    ud.condpair = condpair;
+    ud.labelchan = labelchan;
     ud.condis = condis;
     ud.mice = mice;
     ud.region = region;
@@ -1873,7 +1698,7 @@ if plot_trialview == 1
     ud.startpos = startpos;
     ud.ifile = 1;
     ud.ich = startpos(vwfiles(1,1));
-    ud.mapkey = [0 0]; %animal and pair the probe map is drawn for (none yet)
+    ud.mapkey = 0; %animal the probe map is drawn for (none yet)
 
     %the trials: one line per class (NaN between trials), so the colour is the class
     vwfig = figure('Name','LFP trial viewer: every trial and its class','Color','w','WindowKeyPressFcn',@trialview_keypress);
@@ -2011,8 +1836,16 @@ for m = 1:nmice
 end
 disp('rhythmic trials per animal (rows) x condition (columns):')
 disp(array2table(nrhythmic,'RowNames',cellstr(mice),'VariableNames',condis))
-disp(['trial classes: rhythmic = P2 rhythm beats ' num2str(rhythm_null_prct) '% of pre-stim windows, P1 response = beats ' ...
-    num2str(p1_null_prct) '% of fake no-stim windows'])
+disp('labelling channel per animal (trial classes are called on it):')
+lc_id = nan(nmice,1); lc_shank = nan(nmice,1);
+for m = find(isnan(labelchan) == false)
+    lc_id(m) = chanlist{m}(labelchan(m));
+    lc_shank(m) = chshank{m}(labelchan(m));
+end
+disp(table(mice', lc_id, lc_shank, 'VariableNames',["Animal","Channel_ID","Shank"]))
+disp(['trial classes, per file: rhythmic = P2 power in ' strjoin(string(rhythm_bands(:,1)) + "-" + string(rhythm_bands(:,2)),' or ') ...
+    ' Hz > the file''s pre-stim median + ' num2str(rhythm_mad_thr) ' MAD; P1 response = P1-window power > the file''s fake-window median + ' ...
+    num2str(p1_mad_thr) ' MAD'])
 disp(stats_class)
 if height(stats_class_glme) > 0
     disp('rhythmic or not on the P1-response trials, across animals (logistic mixed model, animal random):')
@@ -2130,25 +1963,16 @@ set(ud.ax,'YTick',fliplr(-(lrows-1)),'YTickLabel',fliplr(string(ud.trinfo{m,con}
 set(ud.himg,'CData',cls,'YData',[0 -(ntr-1)])
 ylim(ud.axs,[-(ntr-1)-0.5 0.5])
 
-%probe map, when the animal or pair changed: kept channels, the ones the calls used, removed ones
-j = ud.condpair(con);
-if isequal(ud.mapkey, [m j]) == false
+%probe map, when the animal changed: kept channels, the labelling channel, removed ones
+if ud.mapkey ~= m
     pm = ud.pmaps{m};
     cl = ud.chanlist{m};
-    osc = false(numel(cl),1);
-    if isempty(ud.oscchans{m,j}) == false
-        osc = ud.oscchans{m,j};
-    end
-    p1c = false(numel(cl),1);
-    if isempty(ud.p1chans{m}) == false
-        p1c = ud.p1chans{m};
-    end
 
-    %grey squares: light = kept, darker = used by the rhythm call
+    %grey squares: light = kept, darker = the labelling channel
     cla(ud.axm)
-    Mk = nan(size(pm)); %1 = kept, 2 = kept and used by the rhythm call, NaN = blank
+    Mk = nan(size(pm)); %1 = kept, 2 = the labelling channel, NaN = blank
     for i = 1:numel(cl)
-        Mk(pm == cl(i)) = 1 + osc(i);
+        Mk(pm == cl(i)) = 1 + (i == ud.labelchan(m));
     end
     h = imagesc(ud.axm, Mk);
     set(h,'AlphaData',isnan(Mk) == false)
@@ -2156,16 +1980,11 @@ if isequal(ud.mapkey, [m j]) == false
     clim(ud.axm,[1 2])
     hold(ud.axm,'on')
 
-    %the square of the shown channel, then the channel numbers on top (+ = used by the P1 call)
+    %the square of the shown channel, then the channel numbers on top
     ud.sq = rectangle(ud.axm,'Position',[0.5 0.5 1 1],'FaceColor','k','EdgeColor','none');
     ud.num = gobjects(1,numel(cl));
     for i = 1:numel(cl)
-        if p1c(i) == true
-            lab = [num2str(cl(i)) '+'];
-        else
-            lab = num2str(cl(i));
-        end
-        ud.num(i) = text(ud.axm, ud.chshank{m}(i), ud.chrow{m}(i), lab, 'HorizontalAlignment','center', 'FontSize',7);
+        ud.num(i) = text(ud.axm, ud.chshank{m}(i), ud.chrow{m}(i), num2str(cl(i)), 'HorizontalAlignment','center', 'FontSize',7);
     end
 
     %removed channels
@@ -2178,8 +1997,8 @@ if isequal(ud.mapkey, [m j]) == false
     xlim(ud.axm,[0.5 size(pm,2)+0.5])
     ylim(ud.axm,[0.5 size(pm,1)+0.5])
     xlabel(ud.axm,'shank')
-    title(ud.axm,{char(ud.mice(m) + " " + ud.region), 'darker = rhythm call, + = P1 call'},'Interpreter','none','FontSize',9)
-    ud.mapkey = [m j];
+    title(ud.axm,{char(ud.mice(m) + " " + ud.region), 'darker = labelling channel'},'Interpreter','none','FontSize',9)
+    ud.mapkey = m;
 end
 
 %move the black square to the shown channel, its number in white
