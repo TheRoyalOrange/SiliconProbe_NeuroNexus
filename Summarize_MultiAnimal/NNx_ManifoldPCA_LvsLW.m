@@ -18,11 +18,16 @@
 %          Total - all trials end to end. Noise - each trial minus its condition mean.
 %          Signal - covariance BETWEEN the means of two random halves of the trials, averaged over splits,
 %          so noise averages away instead of counting as signal
-%        Then signal vs noise PR compared directly: same-axes plot, ratio plot, signrank and a mixed model across
+%        Then signal vs noise PR compared directly: box plots of both PRs and of their ratio (L vs LW boxes
+%        per intensity, animals as dots joined L to LW), signrank and a mixed model across
 %        animals (only conditions with SignalFrac >= pr_minfrac), plus an L vs LW shuffle test on signal PR,
 %        noise PR and their ratio (pr_test = 1). L and LW come from separate files, so drift between files
 %        also counts as a difference. With the Baseline window commented out there's no pre-stim control for
 %        that: uncomment it in win_names/win_ms to get it back
+%        TODO: the PR figure labels assume the L/LW pairs are light intensities (x labels from condis_L,
+%        "Light intensity" axis names, "all intensities" in titles, "intensity" in comments). Rework them so
+%        they adapt to other comparisons (e.g. L_8 vs L_8_TTX, drug, or time pairs), likely from pairnames
+%        and a setup-section label for what the pairs are
 %     3) plot_pca = 1: takes the plot_ms stretch of all trials of all conditions, sticks them end to end,
 %        z-scores each channel over all of it (so a gain change between conditions isn't normalised away),
 %        and runs one PCA on that (channels = variables, time bins = samples), so every condition shares
@@ -34,7 +39,7 @@
 %
 % Inputs:
 %   User-set config (Setup section): mice, region, signal flags, condis_L, condis_LW, plot_ms, pca_dims,
-%     bins, toggles
+%     bins, toggles (color_animals = 1 gives each animal its own colour in the PR figures, with a legend)
 %   Files picked per condition with uipickfiles (all animals at once, matched by file name start),
 %   <lfp_dir>\<animal>\<animal>-<stim>-LFP.mat:
 %     stim_lfp_stimchunks (double, trials x 15000 x channels) - LFP, uV [inferred: units not stated
@@ -133,7 +138,7 @@
 % Dependencies: NNx_BaseAnalysis*.m (LFP files, ProbeInfo); NNx_TrialRemove_Conditional(_callable).m
 %   (tr_remove mask format); NNx_CSD_flex.m (Functions\Analysis folder, CSD signals, commented out for now);
 %   uipickfiles.m; Statistics Toolbox (pca, signrank, fitlme); Signal Processing Toolbox (butter, zp2sos,
-%   filtfilt, hilbert); MATLAB R2019b+ (tiledlayout).
+%   filtfilt, hilbert); MATLAB R2020b+ (tiledlayout, boxchart, turbo, legend Layout.Tile).
 %
 
 %% Setup: Specify Animals, Conditions, and Analysis Info
@@ -143,7 +148,10 @@
 %THERE ARE VARIABLES IN THIS SECTION THAT YOU MUST MODIFY
 
 %Who is the data? (exactly how their file names start: <animal>-<stim>-...)
-mice = {"20260508-p9", "20260509-p10", "20260821-p10"}; % {"20260226-p12", "20260411-p9", "20260423-p12"};
+%mice = ["20260226-p12","20260411-p9", "20260423-p12",...
+%    "20261127-p11_1", "20261127-p11_2", "20261129-p11_1", "20261129-p11_2", "20261130-p9", "20261201-p10"]; % "20260508-p9", "20260509-p10", "20260821-p10"
+
+mice = [ "20261127-p11_1", "20261129-p11_1", "20261129-p11_2"]; % "20260508-p9", "20260509-p10", "20260821-p10"
 
 %which probe should I analyze? (must match an entry of ProbeInfo.Areas for every mouse, or a probe number like "1")
 region = "V1";
@@ -164,10 +172,12 @@ region = "V1";
 %same number of each -> paired in list order (1st L with 1st LW, ...) and compared pair by pair.
 %otherwise all L vs all LW as one lumped pair (pairing only matters for the optional stats).
 %LIST THEM LOWEST INTENSITY FIRST: the order sets the colour, grey to black for L, pink to red for LW
-%condis_L = {'L_4','L_8','L_12','L_15'};
-%condis_LW = {'LW_4','LW_8','LW_12','LW_15'};
-condis_L = {'L_8' 'LW_8'};
-condis_LW = {'L_8_TTX' 'LW_8_TXX'};
+%condis_L = {'L_4','L_8','L_12', 'L_15'};
+%condis_LW = {'LW_4','LW_8','LW_12', 'LW_15'};
+condis_L = {'L_8','L_8_TTX'};
+condis_LW = {'LW_8','LW_8_TTX'};
+%condis_L = {'L_8'};
+%condis_LW = {'LW_8'};
 
 %where are the data files?
 lfp_dir = 'E:\Roy\Processed Silicon Probe Data\LFP';
@@ -194,6 +204,10 @@ col_grey = [0.7 0.7 0.7];
 col_black = [0 0 0];
 col_pink = [1 0.7 0.78];
 col_red = [0.85 0 0];
+%colour each animal in the PR figures, with a legend saying who's who?
+color_animals = 1;
+    % 0 = no, all animals white dots / grey lines
+    % 1 = yes, one colour per animal
 %save the figures?
 plotsave = 0;
 
@@ -214,8 +228,8 @@ filt_pad_ms = 1000; %ms of extra data on each side for the filter to settle
 %rms_win_ms = 25; %ms, moving RMS window (same as the summary script)
 
 %Hilbert envelope of the LFP, one signal per band
-%hbert_band = [2 80]; %Hz, old single broadband envelope. Swapped for separate bands so each one is a clean amplitude, and you can see which band carries an L vs LW difference
-hbert_bands = [4 12; 12 30; 30 80]; %Hz, one row per band (theta/alpha, beta, gamma), zero-phase Butterworth bandpass of the raw LFP before the Hilbert transform. A lower highpass rings further back into the baseline
+%hbert_bands = [2 80]; %Hz, old single broadband envelope. Swapped for separate bands so each one is a clean amplitude, and you can see which band carries an L vs LW difference
+hbert_bands = [8 20; 25 45]; %Hz, one row per band (theta/alpha, beta, gamma), zero-phase Butterworth bandpass of the raw LFP before the Hilbert transform. A lower highpass rings further back into the baseline
 
 %inverse CSD (NNx_CSD_flex.m, same numbers as NNx_ITPC_PhaseReset_singleanimal.m). CSD signals commented out for now
 %csd_spacing_um = 100; %distance between adjacent ProbeMaps rows, um
@@ -243,12 +257,12 @@ pr_nsub = 20; %random picks and splits of trials to average over
 %win_ms = [-1500 -500; 75 3000; 75 350; 350 3000]; %ms re: stim, one row per window. Baseline stops well before the stim because the zero-phase LFP filter smears the response backward in time
 win_names = "Resp";
 win_ms = [75 3000]; %ms re: stim, one row per window
-pr_minfrac = 0.05; %SignalFrac below this means there's too little signal to trust PR_signal: hollow markers, and left out of the signal vs noise tests
+pr_minfrac = 0.05; %SignalFrac below this means there's too little signal to trust PR_signal: hollow markers / ? on the boxes, and left out of the signal vs noise tests
 %want the L vs LW shuffle test on signal PR, noise PR, and their ratio? (this is the slow part)
 pr_test = 1;
     % 0 = no
     % 1 = yes
-pr_nperm = 100; %label shuffles for that test
+pr_nperm = 1000; %label shuffles for that test
 
 rng_seed = 1; %same shuffles every run, so results repeat
 
@@ -1256,26 +1270,56 @@ end
 
 %% Data Visualization: participation ratio across light intensity
 
-%one figure per window, rows = Total/Signal/Noise, columns = signals. Thin lines = animals, thick = their mean
+%one figure per window, rows = Total/Signal/Noise, columns = signals. Thin lines = animals, thick = their mean.
+%color_animals = 1: each animal's thin lines get its own colour (legend on the right), L solid and LW dashed
 if run_pr == 1
     groupconds = {1:numel(condis_L), numel(condis_L) + (1:numel(condis_LW))}; %L conditions, LW conditions
     groupcols = {col_L, col_LW};
+    grpstyles = {'-','--'}; %animal lines when they're coloured by animal: L solid, LW dashed
+    grpnames = ["L mean","LW mean"];
+
+    %one colour per animal, or the old see-through group colours
+    if color_animals == 1
+        anicols = turbo(nmice+2);
+        anicols = anicols(2:end-1,:); %drop turbo's near-black blue and dark-red ends, so no animal looks like the LW red
+    end
+
     for w = 1:nwin
         figure()
         set(gcf, 'Position', get(0, 'Screensize'));
         tiledlayout(3,nsig)
-        sgtitle([char(region) ' ' char(win_names(w)) ', ' num2str(win_ms(w,1)) ' to ' num2str(win_ms(w,2)) ' ms: participation ratio, L = black, LW = red'],'Interpreter','none')
+        if color_animals == 1
+            sgtitle([char(region) ' ' char(win_names(w)) ', ' num2str(win_ms(w,1)) ' to ' num2str(win_ms(w,2)) ' ms: participation ratio, L mean = black, LW mean = red, thin = animals (L solid, LW dashed)'],'Interpreter','none')
+        else
+            sgtitle([char(region) ' ' char(win_names(w)) ', ' num2str(win_ms(w,1)) ' to ' num2str(win_ms(w,2)) ' ms: participation ratio, L = black, LW = red'],'Interpreter','none')
+        end
         for mm = 1:3
             for s = 1:nsig
                 nexttile
                 hold on
+                hmean = gobjects(1,2);
                 for g = 1:2
                     cons = groupconds{g};
                     prvals = prmat(:,cons,s,w,mm); %[animals x conditions in this group]
                     for m = 1:nmice
-                        plot(1:numel(cons),prvals(m,:),'-','Color',[groupcols{g} 0.35])
+                        if color_animals == 1
+                            plot(1:numel(cons),prvals(m,:),grpstyles{g},'Color',anicols(m,:),'Marker','.','MarkerSize',10) %dot so a single intensity still shows
+                        else
+                            plot(1:numel(cons),prvals(m,:),'-','Color',[groupcols{g} 0.35])
+                        end
                     end
-                    plot(1:numel(cons),mean(prvals,1,'omitnan'),'-o','Color',groupcols{g},'MarkerFaceColor',groupcols{g},'LineWidth',2)
+                    hmean(g) = plot(1:numel(cons),mean(prvals,1,'omitnan'),'-o','Color',groupcols{g},'MarkerFaceColor',groupcols{g},'LineWidth',2);
+                end
+
+                %legend beside the whole layout: the group means, then who each animal is
+                if color_animals == 1 && mm == 1 && s == 1
+                    hani = gobjects(1,nmice);
+                    for m = 1:nmice
+                        hani(m) = plot(nan,nan,'-','Color',anicols(m,:),'LineWidth',1.5); %stand-in, draws nothing
+                    end
+                    haveg = [isempty(groupconds{1}) == false, isempty(groupconds{2}) == false]; %only the groups that were loaded
+                    lgd = legend([hmean(haveg) hani],[cellstr(grpnames(haveg)) cellstr(mice)],'Interpreter','none');
+                    lgd.Layout.Tile = 'east';
                 end
                 hold off
                 xlim([0.5 max(numel(condis_L),numel(condis_LW))+0.5])
@@ -1343,6 +1387,7 @@ if run_pr == 1
             end
 
             %mixed model: is signal PR lower than noise PR overall, with each animal getting its own difference?
+            %(not plotted anymore: the PR figures show L vs LW tests. Still in stats_pr_lme)
             %needs 2+ animals. Log, so the effect is a ratio (signal/noise)
             nanimals_lme = numel(unique(lmeAnimal));
             if nanimals_lme < 2
@@ -1542,73 +1587,153 @@ if run_pr == 1 && pr_test == 1
 end
 
 
-%% Data Visualization: signal PR and noise PR on the same axes
+%% Data Visualization: signal PR and noise PR, all bands together
 
-%rows = windows, columns = signals, mean +- SEM over animals. Solid = signal, dashed = noise, black = L, red = LW.
-%hollow markers = on average too little signal (SignalFrac < pr_minfrac) to trust that signal PR
+%rows = windows. Left axes = signal PR, right axes = noise PR, same y scale in a row so you can compare them.
+%along x each band gets its own block, and in a block each intensity gets its L box (dark grey) and LW box (red)
+%side by side. Dots = animals, lines = the same animal's L and LW. ? above a signal box = on average too
+%little signal (SignalFrac < pr_minfrac) to trust that signal PR. Boxes instead of lines, so a single intensity still reads well.
+%stats = the L vs LW shuffle test of the measure on that axes (signal PR left, noise PR right): * above a pair =
+%q < 0.05 for that intensity, title p = all intensities together. The ratio's test is on the ratio figure.
+%color_animals = 1: each animal's dots and lines get its own colour, legend on the right
 if run_pr == 1
+    boxcols = [0.35 0.35 0.35; col_LW]; %L dark grey, LW red (a black box would hide the black median line). Used by the ratio figure too
+    pairedx = numel(condis_L) == numel(condis_LW) && isempty(condis_L) == false; %only then is the i-th L the match of the i-th LW
+    ratoff = [-0.2 0.2]; %x offset from the pair's centre: L, LW
+    measnames = ["Signal PR","Noise PR"];
+
+    %one colour per animal, or all white dots and grey lines
+    if color_animals == 1
+        anicols = turbo(nmice+2);
+        anicols = anicols(2:end-1,:); %drop turbo's near-black blue and dark-red ends, so no animal looks like the LW boxes
+        linecols = anicols;
+    else
+        anicols = ones(nmice,3); %white dots
+        linecols = repmat(0.5,nmice,3); %grey lines
+    end
+
+    %each band gets an equal section of the axes, with its pairs centred in it
+    nint = max(numel(condis_L),numel(condis_LW)); %L/LW pairs per band
+    bandw = nint + 0.5; %width of a band's section: its pairs plus a small gap
+    bandx = ((1:nsig)-1)*bandw + bandw/2 - (nint+1)/2; %bandx(s) + i = x of pair i in band s
+    bandnames = hbert_bands(:,1)' + "-" + hbert_bands(:,2)' + " Hz";
+    if numel(condis_LW) > numel(condis_L)
+        intnames = string(condis_LW); %name the pairs after the longer list
+    else
+        intnames = string(condis_L);
+    end
+
+    %one x tick per pair: the band, plus the intensity if there's more than one
+    tickx = zeros(1,nsig*nint);
+    ticklab = strings(1,nsig*nint);
+    for s = 1:nsig
+        for i = 1:nint
+            tickx((s-1)*nint+i) = bandx(s) + i;
+            if nint == 1
+                ticklab((s-1)*nint+i) = bandnames(s);
+            else
+                ticklab((s-1)*nint+i) = bandnames(s) + ", " + intnames(i);
+            end
+        end
+    end
+
     figure()
     set(gcf, 'Position', get(0, 'Screensize'));
-    tiledlayout(nwin,nsig)
-    sgtitle([char(region) ': signal PR (solid) vs noise PR (dashed), L = black, LW = red, mean +- SEM over animals, hollow = SignalFrac < ' num2str(pr_minfrac)],'Interpreter','none')
-    measstyles = {'-','--'}; %signal, noise
-    measnames = ["signal","noise"];
+    tiledlayout(nwin,2)
+    sgtitle([char(region) ': signal PR and noise PR, L box = grey, LW box = red, dots = animals, ? = SignalFrac < ' num2str(pr_minfrac) ', * = L vs LW q < 0.05'],'Interpreter','none')
     for w = 1:nwin
-        for s = 1:nsig
+        topval = max(prmat(:,:,:,w,2:3),[],'all'); %same y on both axes of this window
+        for j = 1:2
             nexttile
             hold on
-            hleg = gobjects(1,4);
-            legtxt = strings(1,4);
-            nleg = 0;
-            for g = 1:2
-                cons = groupconds{g};
-                xvals = 1:numel(cons);
-                fracmean = mean(prfrac(:,cons,s,w),1,'omitnan');
-                for j = 1:2
-                    prvals = prmat(:,cons,s,w,j+1); %[animals x conditions] Signal, then Noise
-                    prmean = mean(prvals,1,'omitnan');
-                    prsem = std(prvals,0,1,'omitnan')./sqrt(sum(isnan(prvals) == false,1));
-                    nleg = nleg + 1;
-                    hleg(nleg) = errorbar(xvals,prmean,prsem,'Color',groupcols{g},'LineStyle',measstyles{j},'Marker','o','MarkerFaceColor','w','LineWidth',1.2);
-                    if g == 1
-                        legtxt(nleg) = "L " + measnames(j);
-                    else
-                        legtxt(nleg) = "LW " + measnames(j);
+            hleg = gobjects(1,2);
+            for s = 1:nsig
+                %the boxes, one per intensity x group
+                for g = 1:2
+                    cons = groupconds{g};
+                    if isempty(cons) == true
+                        continue %this group wasn't loaded
                     end
+                    prvals = prmat(:,cons,s,w,j+1); %[animals x conditions in this group] Signal, then Noise
+                    xall = repmat(bandx(s) + (1:numel(cons)) + ratoff(g),nmice,1); %[animals x conditions], each box's x
+                    hleg(g) = boxchart(xall(:),prvals(:),'BoxFaceColor',boxcols(g,:),'BoxFaceAlpha',0.7,'BoxEdgeColor','k', ...
+                        'BoxMedianLineColor','k','WhiskerLineColor','k','MarkerStyle','none','BoxWidth',0.3); %dots below show every animal, so no outlier marks
 
-                    %fill in the markers we trust. Noise PR doesn't need signal, so those are always filled
-                    if j == 2
-                        trustpts = true(size(xvals));
-                    else
-                        trustpts = fracmean >= pr_minfrac;
+                    %? over the signal boxes we can't trust. Noise PR doesn't need signal, so those are always fine
+                    if j == 1
+                        untrust = find(mean(prfrac(:,cons,s,w),1,'omitnan') < pr_minfrac);
+                        if isempty(untrust) == false
+                            text(bandx(s) + untrust + ratoff(g),max(prvals(:,untrust),[],1) + 0.04*topval,'?','HorizontalAlignment','center','FontSize',11)
+                        end
                     end
-                    plot(xvals(trustpts),prmean(trustpts),'o','Color',groupcols{g},'MarkerFaceColor',groupcols{g})
+                end
+
+                %each animal's L to LW, one line per animal
+                if pairedx == true
+                    for i = 1:numel(condis_L)
+                        hl = plot(bandx(s) + i + ratoff,[prmat(:,i,s,w,j+1) prmat(:,numel(condis_L)+i,s,w,j+1)]','-');
+                        for m = 1:nmice
+                            hl(m).Color = linecols(m,:);
+                        end
+                    end
+                end
+
+                %each animal's dot, on top of the lines
+                for g = 1:2
+                    cons = groupconds{g};
+                    if isempty(cons) == true
+                        continue %this group wasn't loaded
+                    end
+                    xall = repmat(bandx(s) + (1:numel(cons)) + ratoff(g),nmice,1);
+                    scatter(xall(:),reshape(prmat(:,cons,s,w,j+1),[],1),20,repmat(anicols,numel(cons),1),'filled','MarkerEdgeColor','k') %xall(:) runs animals fastest, same as the colour rows
+                end
+            end
+
+            %dotted dividers between the bands' sections
+            for s = 2:nsig
+                xline((s-1)*bandw,':','Color',[0.6 0.6 0.6])
+            end
+
+            %L vs LW shuffle test of this measure: a star per pair, and each band's all-intensities p for the title
+            titletxt = {[char(measnames(j)) ', ' char(win_names(w)) ' (' num2str(win_ms(w,1)) ' to ' num2str(win_ms(w,2)) ' ms)']};
+            if pr_test == 1
+                for s = 1:nsig
+                    for pr = 1:npairs
+                        rq = stats_pr(stats_pr.Animal_Name == "All animals" & stats_pr.DataType == signames(s) & stats_pr.Window == win_names(w) & stats_pr.Measure == prtestnames(j) & stats_pr.Pair == pairnames(pr),:);
+                        if height(rq) == 1 && rq.q < 0.05
+                            text(bandx(s) + pr,1.12*topval,'*','HorizontalAlignment','center','FontSize',14) %above any ? marks
+                        end
+                    end
+                    rall = stats_pr(stats_pr.Animal_Name == "All animals" & stats_pr.DataType == signames(s) & stats_pr.Window == win_names(w) & stats_pr.Measure == prtestnames(j) & stats_pr.Pair == "All intensities",:);
+                    if height(rall) == 1
+                        titletxt{end+1} = [char(bandnames(s)) ' L vs LW (shuffle), all intensities: p = ' num2str(rall.p,'%.3f')]; %#ok<AGROW>
+                    end
                 end
             end
             hold off
-            xlim([0.5 max(numel(condis_L),numel(condis_LW))+0.5])
-            xticks(1:numel(condis_L))
-            xticklabels(condis_L)
+            xlim([0 nsig*bandw])
+            xticks(tickx)
+            xticklabels(ticklab)
             set(gca,'TickLabelInterpreter','none')
             ylabel('PR (dims)')
-            ylim([0 inf])
-
-            %the mixed model result, if there is one
-            titletxt = {[char(signames(s)) ', ' char(win_names(w)) ' (' num2str(win_ms(w,1)) ' to ' num2str(win_ms(w,2)) ' ms)']};
-            if height(stats_pr_lme) > 0
-                rl = stats_pr_lme(stats_pr_lme.DataType == signames(s) & stats_pr_lme.Window == win_names(w),:);
-                if height(rl) == 1
-                    if rl.p < 0.001
-                        ptxt = 'p < 0.001';
-                    else
-                        ptxt = ['p = ' num2str(rl.p,'%.3f')];
-                    end
-                    titletxt{2} = ['signal/noise = ' num2str(rl.SignalOverNoise,'%.2f') ' [' num2str(rl.CI_lo,'%.2f') ' ' num2str(rl.CI_hi,'%.2f') '], ' ptxt];
-                end
-            end
+            ylim([0 1.2*topval])
             title(titletxt,'Interpreter','none','FontSize',9)
-            if w == 1 && s == 1
-                legend(hleg,cellstr(legtxt),'Location','best')
+            %legend: the L and LW boxes, plus who each animal is (beside the whole layout)
+            if w == 1 && j == 1
+                haveg = isgraphics(hleg); %only the groups that were loaded
+                legtxt = ["L","LW"];
+                if color_animals == 1
+                    hold on
+                    hani = gobjects(1,nmice);
+                    for m = 1:nmice
+                        hani(m) = plot(nan,nan,'o','MarkerFaceColor',anicols(m,:),'MarkerEdgeColor','k'); %stand-in, draws nothing
+                    end
+                    hold off
+                    lgd = legend([hleg(haveg) hani],[cellstr(legtxt(haveg)) cellstr(mice)],'Interpreter','none');
+                    lgd.Layout.Tile = 'east';
+                else
+                    legend(hleg(haveg),cellstr(legtxt(haveg)),'Location','best')
+                end
             end
         end
     end
@@ -1623,31 +1748,86 @@ end
 %% Data Visualization: signal PR / noise PR across light intensity
 
 %under 1 = the repeatable response has fewer dimensions than the trial-to-trial variability.
-%thin lines = animals, thick = their mean. * above an intensity = L and LW differ in the all-animal shuffle test (q < 0.05)
+%at each intensity, an L box (dark grey) and an LW box (red) of the animals' spread. Dots = animals, lines =
+%the same animal's L and LW. ? = on average too little signal (SignalFrac < pr_minfrac) to trust that ratio.
+%* above an intensity = L and LW differ in the all-animal shuffle test (q < 0.05).
+%color_animals = 1: each animal's dots and lines get its own colour, legend on the right
 if run_pr == 1
+    boxcols = [0.35 0.35 0.35; col_LW]; %L dark grey, LW red (set here too, so this section runs on its own)
+    pairedx = numel(condis_L) == numel(condis_LW) && isempty(condis_L) == false; %only then is the i-th L the match of the i-th LW
+    ratoff = [-0.2 0.2]; %x offset from the intensity: L, LW
+
+    %one colour per animal, or all white dots and grey lines (set here too, so this section runs on its own)
+    if color_animals == 1
+        anicols = turbo(nmice+2);
+        anicols = anicols(2:end-1,:); %drop turbo's near-black blue and dark-red ends, so no animal looks like the LW boxes
+        linecols = anicols;
+    else
+        anicols = ones(nmice,3); %white dots
+        linecols = repmat(0.5,nmice,3); %grey lines
+    end
+
     figure()
     set(gcf, 'Position', get(0, 'Screensize'));
     tiledlayout(nwin,nsig)
-    sgtitle([char(region) ': signal PR / noise PR, L = black, LW = red, thin = animals, hollow = SignalFrac < ' num2str(pr_minfrac) ', * = L vs LW q < 0.05'],'Interpreter','none')
+    sgtitle([char(region) ': signal PR / noise PR, L box = grey, LW box = red, dots = animals, ? = SignalFrac < ' num2str(pr_minfrac) ', * = L vs LW q < 0.05'],'Interpreter','none')
     for w = 1:nwin
         for s = 1:nsig
             nexttile
             hold on
-            allvals = [];
+            hleg = gobjects(1,2);
+            ratioall = prmat(:,:,s,w,2)./prmat(:,:,s,w,3); %[animals x all conditions]
+            topval = max(ratioall,[],'all');
+
+            %the boxes, one per intensity x group
             for g = 1:2
                 cons = groupconds{g};
-                xvals = 1:numel(cons);
-                ratiovals = prmat(:,cons,s,w,2)./prmat(:,cons,s,w,3); %[animals x conditions in this group]
-                allvals = [allvals; ratiovals(:)]; %#ok<AGROW>
-                for m = 1:nmice
-                    plot(xvals,ratiovals(m,:),'-','Color',[groupcols{g} 0.35])
+                if isempty(cons) == true
+                    continue %this group wasn't loaded
                 end
-                ratiomean = mean(ratiovals,1,'omitnan');
-                plot(xvals,ratiomean,'-o','Color',groupcols{g},'MarkerFaceColor','w','LineWidth',2)
-                trustpts = mean(prfrac(:,cons,s,w),1,'omitnan') >= pr_minfrac;
-                plot(xvals(trustpts),ratiomean(trustpts),'o','Color',groupcols{g},'MarkerFaceColor',groupcols{g})
+                ratiovals = ratioall(:,cons); %[animals x conditions in this group]
+                xall = repmat((1:numel(cons)) + ratoff(g),nmice,1); %[animals x conditions], each box's x
+                hleg(g) = boxchart(xall(:),ratiovals(:),'BoxFaceColor',boxcols(g,:),'BoxFaceAlpha',0.7,'BoxEdgeColor','k', ...
+                    'BoxMedianLineColor','k','WhiskerLineColor','k','MarkerStyle','none','BoxWidth',0.3); %dots below show every animal, so no outlier marks
+
+                %? over the boxes we can't trust
+                untrust = find(mean(prfrac(:,cons,s,w),1,'omitnan') < pr_minfrac);
+                if isempty(untrust) == false
+                    text(untrust + ratoff(g),max(ratiovals(:,untrust),[],1) + 0.04*topval,'?','HorizontalAlignment','center','FontSize',11)
+                end
             end
-            topval = max(allvals);
+
+            %each animal's L to LW, one line per animal
+            if pairedx == true
+                for i = 1:numel(condis_L)
+                    hl = plot(i + ratoff,[ratioall(:,i) ratioall(:,numel(condis_L)+i)]','-');
+                    for m = 1:nmice
+                        hl(m).Color = linecols(m,:);
+                    end
+                end
+            end
+
+            %each animal's dot, on top of the lines
+            for g = 1:2
+                cons = groupconds{g};
+                if isempty(cons) == true
+                    continue %this group wasn't loaded
+                end
+                xall = repmat((1:numel(cons)) + ratoff(g),nmice,1);
+                scatter(xall(:),reshape(ratioall(:,cons),[],1),20,repmat(anicols,numel(cons),1),'filled','MarkerEdgeColor','k') %xall(:) runs animals fastest, same as the colour rows
+            end
+
+            %legend: the L and LW boxes, plus who each animal is (beside the whole layout)
+            if color_animals == 1 && w == 1 && s == 1
+                haveg = isgraphics(hleg); %only the groups that were loaded
+                legtxt = ["L","LW"];
+                hani = gobjects(1,nmice);
+                for m = 1:nmice
+                    hani(m) = plot(nan,nan,'o','MarkerFaceColor',anicols(m,:),'MarkerEdgeColor','k'); %stand-in, draws nothing
+                end
+                lgd = legend([hleg(haveg) hani],[cellstr(legtxt(haveg)) cellstr(mice)],'Interpreter','none');
+                lgd.Layout.Tile = 'east';
+            end
 
             %stars from the shuffle test, one per pair
             allintp = NaN;
@@ -1655,7 +1835,7 @@ if run_pr == 1
                 for pr = 1:npairs
                     rq = stats_pr(stats_pr.Animal_Name == "All animals" & stats_pr.DataType == signames(s) & stats_pr.Window == win_names(w) & stats_pr.Measure == "Signal/Noise" & stats_pr.Pair == pairnames(pr),:);
                     if height(rq) == 1 && rq.q < 0.05
-                        text(pr,1.05*topval,'*','HorizontalAlignment','center','FontSize',14)
+                        text(pr,1.12*topval,'*','HorizontalAlignment','center','FontSize',14) %above any ? marks
                     end
                 end
                 rall = stats_pr(stats_pr.Animal_Name == "All animals" & stats_pr.DataType == signames(s) & stats_pr.Window == win_names(w) & stats_pr.Measure == "Signal/Noise" & stats_pr.Pair == "All intensities",:);
@@ -1670,7 +1850,7 @@ if run_pr == 1
             set(gca,'TickLabelInterpreter','none')
             ylabel('Signal PR / noise PR')
             ylim([0 1.2*topval])
-            title({[char(signames(s)) ', ' char(win_names(w))],['L vs LW, all intensities: p = ' num2str(allintp,'%.3f')]},'Interpreter','none','FontSize',9)
+            title({[char(signames(s)) ', ' char(win_names(w))],['L vs LW (shuffle), all intensities: p = ' num2str(allintp,'%.3f')]},'Interpreter','none','FontSize',9)
         end
     end
 
