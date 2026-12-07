@@ -22,8 +22,11 @@
 %        (do_gc = 1, same pass) spectral Granger causality S1 LFP <-> V1 spiking, both directions and net, per pair
 %        (VAR model on gc_bin_ms bins, condition-mean time courses out), band means against the same trial shuffles
 %        With both groups in coup_groups: LW vs L for every channel pair (L / LW labels shuffled among the pair's trials)
-%     7) post-run report (printed once at the end and saved) and the results saved with all settings
-%     8) (do_S1 = 1, plot_pairview = 1) keyboard viewer: single response trials of any V1 x S1 channel pair, S1 band-passed
+%     7) (do_S1 = 1, do_rb = 1) V1 smoothed spike rate x S1 band-passed LFP (rb_band, low gamma), the two traces of the
+%        viewer (step 9), every pair: A = the waves themselves, B = their size (Hilbert amplitude), each over a range of
+%        lags, against the same trial shuffles, + L vs LW per matched pair
+%     8) post-run report (printed once at the end and saved) and the results saved with all settings
+%     9) (do_S1 = 1, plot_pairview = 1) keyboard viewer: single response trials of any V1 x S1 channel pair, S1 band-passed
 %        LFP and V1 spike rate overlaid (nothing saved; its two local functions are the last lines of the script)
 %   (tried earlier and dropped: the sliding-window
 %   time-frequency shape maps, the probe-layout spectra (psd_tot) and the alignment-method picture)
@@ -52,7 +55,7 @@
 %       stim_lfp_stimchunks (1 kHz)
 %     - channel index (dim 3) = raw channel ID (true when ChanIds = 1:Chans), both probes in one file
 %     - the spiking and LFP files of a stim share tr_keep / tr_remove (checked when the LFP is loaded)
-%     - 1 ms count bins and 1 kHz LFP samples line up one to one (bin 0 ms = LFP sample 0 ms), so steps 5-6
+%     - 1 ms count bins and 1 kHz LFP samples line up one to one (bin 0 ms = LFP sample 0 ms), so steps 5-7
 %       need bin_ms = 1 (checked)
 %
 % Outputs: saved to <save_directory>\StochRes\<animal>\<animal>-StochRes_MUA.mat (-v7.3) in the last section,
@@ -114,7 +117,7 @@
 %   lfp_s1 (cell, 1 x conditions) - (single, response trials x samples x S1 channels) uV, S1 LFP in
 %     lfp_load_ms (1 kHz), same trials/order as the MUA, coup_groups conditions only (empty otherwise; not saved)
 %   t_lfp (double, 1 x samples) - ms of each LFP sample
-%   coupcons (double, 1 x conditions used) - the conditions that got steps 5-6 (coup_groups, >= 3 response trials)
+%   coupcons (double, 1 x conditions used) - the conditions that got steps 5-7 (coup_groups, >= 3 response trials)
 %   spec_use_ms (double, 1 x 2) - ms, spec_ms trimmed to the loaded data
 %   spec_f (double, freqs x 1) - Hz, psd_hz range (multitaper, nfft steps)
 %   v1psd (cell, 1 x conditions) - (double, freqs x channels) V1 spike-count spectrum, mean over the
@@ -152,6 +155,18 @@
 %     measure, and its z against n_shuf shuffles of the L / LW labels among the pair's trials (group sizes kept)
 %   lwl_sig (cell, 1 x pairs){1 x measures} - (logical, same size) |z| beyond the max-over-pairs threshold
 %   lwl_thr (double, pairs x measures x bands) - those thresholds; empty / NaN for pairs not both analysed
+%   (do_S1 = 1, do_rb = 1) V1 spike rate x S1 rb_band LFP, A/B = 1 the waves, 2 their size (rb_names):
+%   rb_lags (cell, 1 x A/B) - (double, 1 x lags) ms, positive = S1 first, V1 after
+%   rb_r, rb_lag, rb_r0 (cell, 1 x conditions) - (double, responsive V1 ch x S1 ch x A/B) strongest r over the lags (sign
+%     kept; per-trial r, Fisher-z mean over the trials, back to r), the lag it sits at (ms), and r at lag 0. Each channel's
+%     condition-mean time course is taken out first
+%   rb_z, rb_sig (cell, 1 x conditions) - (same size) z of the strongest |r| against the n_shuf trial shuffles' strongest
+%     |r| / significant (one-sided, max-over-pairs); rb_thr (double, A/B x conditions) - those thresholds
+%   rb_ex (cell, 1 x conditions) - (same size) strongest |r| minus its shuffle mean (Fisher z scale)
+%   rb_curve (cell, 1 x conditions){1 x A/B} - (double, V1 ch x S1 ch x lags) r at every lag
+%   rb_shufcurve (cell, 1 x conditions){1 x A/B} - (double, lags x 1) shuffles' mean curve over all pairs (chance level)
+%   rbl_diff, rbl_z, rbl_sig (cell, 1 x pairs) - (V1 ch x S1 ch x A/B) group 2 - group 1 strongest |r| (Fisher z scale), its
+%     z against the L / LW label shuffles, |z| beyond the max-over-pairs threshold; rbl_thr (double, pairs x A/B)
 %   run_notes (string) - things worth knowing, for the report
 %
 % Dependencies: NNx_BaseAnalysis*.m (spiking + LFP files, ProbeInfo); NNx_TrialRemove_Conditional(_callable).m
@@ -278,6 +293,22 @@ do_gc = 1;
 gc_bin_ms = 5; %ms, both signals binned to this first (5 ms -> 200 Hz: frequencies up to 100 Hz)
 gc_order = 20; %how many bins of history the model looks back (20 x 5 ms = 100 ms)
 
+%%%Rate x band details%%%
+%compare the two traces of the trial by trial viewer: the V1 spike rate and one band of the S1 LFP, every channel pair?
+%  A = the waves themselves (band-passed LFP), B = how big the waves are (their outline)
+do_rb = 1;
+    % 0 = no
+    % 1 = yes
+rb_band = 'lowgamma'; %which band of the S1 LFP? (a name from bandnames)
+rb_smooth_ms = smooth_ms; %ms, smoothing of the V1 spike rate here (smooth_ms = the same trace as the viewer; smaller keeps more of the fast waves)
+rb_lagA_ms = 20; %ms, A: lags looked at, either way (half of the band's slowest cycle, 25 Hz = 40 ms: one full cycle, no repeats)
+rb_lagB_ms = 100; %ms, B: lags looked at, either way (the outline doesn't repeat every cycle, it changes over ~50 ms)
+rb_stepB_ms = 5; %ms, B: lag steps (A goes in 1 ms steps)
+%take the mains (line_hz) out of the S1 LFP first? (the band-pass leaves ~22% of 50 Hz, and it's bigger in some files)
+rb_notch = 1;
+    % 0 = no (then the S1 trace is exactly the viewer's)
+    % 1 = yes
+
 %%%Quality Control%%%
 %want to dig into how the early steps handled the data? Everything for that is switched on/off here
 %responsive channels on the probe? (each channel's best typical z over the conditions, responsive ones circled)
@@ -311,6 +342,8 @@ plot_psdgrid = 1;
 plot_coup = 1;
 %Granger heatmaps and spectra? (do_S1 = 1, do_gc = 1)
 plot_gc = 1;
+%V1 spike rate x S1 band heatmaps and lag curves? (do_S1 = 1, do_rb = 1)
+plot_rb = 1;
 %trial by trial viewer for every V1 x S1 channel pair, with the keyboard? (do_S1 = 1; last section, keeps the S1 LFP in memory)
 plot_pairview = 1;
     % 0 = no
@@ -2909,12 +2942,254 @@ if do_S1 == 1
     if mr_clean == 1
         % clear Yv Ys lfp_s1 trz_env trc_gc tra_v tra_s %commented out: the trial by trial viewer at the end needs the S1 LFP
         clear Yv Ys trz_env trc_gc tra_v tra_s %the tapered spectra and the per-trial pieces aren't needed past here
-        if plot_pairview == 0
-            clear lfp_s1 %only the viewer would still need it
-        end
+        % if plot_pairview == 0 %commented out: moved to the end of the next section, the rate x band comparison needs the S1 LFP too
+        %     clear lfp_s1 %only the viewer would still need it
+        % end
     end
     elapsed_time = toc;
     fprintf('execution time: %.2f seconds\n', elapsed_time);
+end
+
+
+%% Data Analysis: V1 spike rate x S1 band LFP, every channel pair
+
+%The two traces of the trial by trial viewer, put into numbers: the smoothed V1 spike rate (black) against the S1 LFP in
+%rb_band (red), every responsive V1 channel x every kept S1 channel, response trials, spec_ms, unshifted:
+%  A) the waves: r of the rate with the band-passed LFP itself. Does the rate go up and down with the waves? Only the
+%     part of the rate that's in the band can do that (25 ms smoothing leaves ~55% of it at 35 Hz), so expect small r
+%  B) their size: r of the rate with the outline of the waves (Hilbert amplitude). Does V1 fire more when they're bigger?
+%Both over a range of lags (positive = S1 first, V1 after): rb_lagA_ms covers one cycle (its lag is a place in the cycle, it
+%can't say who leads), rb_lagB_ms the rise and fall of the outline (the band-pass smears a few tens of ms, so only bigger
+%leads mean something). Per trial r at every lag -> Fisher z -> mean over the trials = one lag curve per channel pair.
+%A pair's value = the strongest |r| of its curve (sign kept) + the lag it sits at.
+%Each channel's condition-mean time course is taken out of both first (as for the Granger), so the jump both areas share
+%after the light can't make r. V1 trials without spikes in the window are left out for that channel.
+%Null: the same trial shuffles as the coupling. Every shuffle gets its own strongest |r| over the same lags, so looking
+%for the best lag is paid for. z per pair, one-sided (stronger than chance), max-over-pairs threshold at pair_p.
+%L vs LW: labels shuffled among the matched pair's trials, strongest |r| of group 2 minus group 1 (two-sided, max-over-pairs)
+if do_S1 == 1 && do_rb == 1
+    disp(['S1: V1 spike rate x S1 ' rb_band ', every channel pair'])
+    tic
+
+    ib = find(strcmp(bandnames, rb_band)); %row of bands
+    if numel(ib) ~= 1
+        error(['rb_band ' rb_band ' is not a name from bandnames'])
+    end
+    rb_names = {'waves','size'}; %A, B
+    rb_lags = {-rb_lagA_ms:rb_lagA_ms, (-floor(rb_lagB_ms/rb_stepB_ms):floor(rb_lagB_ms/rb_stepB_ms))*rb_stepB_ms}; %{A, B} ms, positive = S1 first (always has 0)
+    nN = numel(sidx); %1 ms samples in the window
+    mxl = max([rb_lagA_ms rb_lagB_ms]);
+    lwide = lidx(1)-mxl : lidx(end)+mxl; %LFP samples of the window plus the lags (real data, no zero padding)
+    if lwide(1) < 1 || lwide(end) > numel(t_lfp)
+        error('The rate x band lags run off the loaded LFP: make lfp_load_ms longer or rb_lagA_ms / rb_lagB_ms shorter')
+    end
+
+    %mains notch(es), run forwards and backwards like the band-pass
+    nnotch = size(line_hz,1) * rb_notch; %0 = none
+    notch_sos = cell(1,nnotch);
+    notch_g = cell(1,nnotch);
+    for i = 1:nnotch
+        [z,p,k] = butter(2, line_hz(i,:)/(fs1/2), 'stop');
+        [notch_sos{i},notch_g{i}] = zp2sos(z,p,k);
+    end
+
+    rb_r = cell(1,ncond); %{conditions} [responsive V1 ch x S1 ch x A/B] strongest r over the lags
+    rb_lag = cell(1,ncond); %its lag, ms
+    rb_r0 = cell(1,ncond); %r at lag 0
+    rb_z = cell(1,ncond); %z of the strongest |r| against the trial shuffles
+    rb_sig = cell(1,ncond); %significant (max-over-pairs)
+    rb_ex = cell(1,ncond); %strongest |r| minus the shuffles' mean (Fisher z scale)
+    rb_thr = nan(2,ncond); % [A/B x conditions] thresholds
+    rb_curve = cell(1,ncond); %{conditions}{A/B} [V1 ch x S1 ch x lags] r at every lag
+    rb_shufcurve = cell(1,ncond); %{conditions}{A/B} [lags x 1] shuffles' mean curve over all pairs (chance level)
+    rb_trz = cell(1,ncond); %{conditions}{A/B} [lags x trials x V1 ch x S1 ch] each trial's Fisher z (for L vs LW)
+    for con = coupcons
+        rtrs = find(resp{con} == true); %response trials (lfp_s1 holds these, same order)
+        nresp = numel(rtrs);
+        disp(['S1: ' condis{con} ' (' num2str(nresp) ' response trials, ' num2str(nrch) ' x ' num2str(nch_s1) ' channel pairs)'])
+
+        %the shuffles, the same ones as the coupling section (same seed)
+        rng('default')
+        permset = zeros(n_shuf, nresp);
+        for s = 1:n_shuf
+            pm = randperm(nresp);
+            while any(pm == 1:nresp)
+                pm = randperm(nresp);
+            end
+            permset(s,:) = pm;
+        end
+        diagidx = (1:nresp)' + ((1:nresp)'-1)*nresp; %table entries of each trial with itself
+        shufidx = (1:nresp) + (permset-1)*nresp; % [shuffles x trials] table entries of trial i with its shuffled partner
+
+        %V1: smoothed rate in the window, condition mean out, centred and scaled to length 1 per trial (NaN = no spikes)
+        Vr = zeros(nN,nresp,nrch); % [window samples x trials x responsive V1 channels]
+        for iv = 1:nrch
+            X = double(reshape(spkcount{con}(rtrs,:,rch(iv)), nresp, nbins))'; % [bins x trials] spikes per ms, whole loaded trial
+            R = smoothdata(X, 1, 'gaussian', rb_smooth_ms/bin_ms) * (1000/bin_ms); %spikes/s
+            R = R(sidx,:);
+            R(:, sum(X(sidx,:),1) == 0) = NaN; %trials without spikes in the window
+            R = R - mean(R,2,'omitnan'); %condition-mean time course out
+            R = R - mean(R,1);
+            Vr(:,:,iv) = R ./ sqrt(sum(R.^2,1));
+        end
+
+        %S1: the band-passed waves and their outline, window plus lags, condition mean out
+        Sw = cell(1,2); %{A, B} [window + lags samples x trials x S1 channels]
+        Sw{1} = zeros(numel(lwide),nresp,nch_s1);
+        Sw{2} = zeros(numel(lwide),nresp,nch_s1);
+        for c1 = 1:nch_s1
+            X = double(reshape(lfp_s1{con}(:,:,c1), nresp, numel(t_lfp)))'; % [samples x trials] uV, whole loaded trial
+            X = X - mean(X,1);
+            for i = 1:nnotch
+                X = filtfilt(notch_sos{i}, notch_g{i}, X);
+            end
+            H = hilbert(filtfilt(filt_sos{ib}, filt_g{ib}, X)); %real part = the waves, abs = their outline
+            H = H(lwide,:);
+            Sw{1}(:,:,c1) = real(H) - mean(real(H),2);
+            Sw{2}(:,:,c1) = abs(H) - mean(abs(H),2);
+        end
+
+        rb_r{con} = nan(nrch,nch_s1,2);
+        rb_lag{con} = nan(nrch,nch_s1,2);
+        rb_r0{con} = nan(nrch,nch_s1,2);
+        rb_z{con} = nan(nrch,nch_s1,2);
+        rb_sig{con} = false(nrch,nch_s1,2);
+        rb_ex{con} = nan(nrch,nch_s1,2);
+        for m = 1:2
+            lg = rb_lags{m};
+            nlg = numel(lg);
+            Sm = Sw{m};
+            cv = nan(nlg,nrch,nch_s1); %mean Fisher z at every lag
+            cvs = nan(nlg,nrch,nch_s1); %the shuffles' mean curve
+            s_pk = nan(nrch,nch_s1,n_shuf); %every shuffle's strongest |z|
+            trl = nan(nlg,nresp,nrch,nch_s1,'single'); %each trial's curve
+            % for c1 = 1:nch_s1 %(on nw workers, as the coupling)
+            parfor (c1 = 1:nch_s1, nw) %each worker gets Vr, ~40 MB
+                %this S1 channel moved by every lag, centred and scaled per trial
+                Sx = Sm(:,:,c1);
+                Sl = zeros(nN,nresp,nlg);
+                for l = 1:nlg
+                    Sl(:,:,l) = Sx(mxl - lg(l) + (1:nN), :); %s(t - lag)
+                end
+                Sl = Sl - mean(Sl,1);
+                Sl = Sl ./ sqrt(sum(Sl.^2,1));
+                cc = nan(nlg,nrch); %this S1 channel's results first (parfor needs it that way)
+                ccs = nan(nlg,nrch);
+                sp = nan(nrch,n_shuf);
+                tt = nan(nlg,nresp,nrch,'single');
+                for iv = 1:nrch
+                    %table of every V1 trial x S1 trial r, at every lag
+                    Z = reshape(pagemtimes(Vr(:,:,iv)', Sl), nresp*nresp, nlg); % [(trials*trials) x lags]
+                    Z = atanh(max(min(Z, 0.9999), -0.9999));
+                    tt(:,:,iv) = single(Z(diagidx,:)'); %each trial with its own S1
+                    cc(:,iv) = mean(Z(diagidx,:),1,'omitnan')';
+                    zsh = reshape(mean(reshape(Z(shufidx(:),:), n_shuf, nresp, nlg),2,'omitnan'), n_shuf, nlg); %every shuffle's curve
+                    ccs(:,iv) = mean(zsh,1)';
+                    sp(iv,:) = max(abs(zsh),[],2)';
+                end
+                cv(:,:,c1) = cc;
+                cvs(:,:,c1) = ccs;
+                s_pk(:,c1,:) = reshape(sp, nrch, 1, n_shuf);
+                trl(:,:,:,c1) = tt;
+            end
+
+            %strongest |r| of each pair's curve, and its lag
+            [pk,im] = max(abs(cv),[],1);
+            pk = reshape(pk,nrch,nch_s1);
+            im = reshape(im,nrch,nch_s1);
+            for iv = 1:nrch
+                for c1 = 1:nch_s1
+                    if isnan(pk(iv,c1)) %no V1 spikes or flat S1 channel
+                        continue
+                    end
+                    rb_r{con}(iv,c1,m) = tanh(cv(im(iv,c1),iv,c1));
+                    rb_lag{con}(iv,c1,m) = lg(im(iv,c1));
+                end
+            end
+            rb_r0{con}(:,:,m) = tanh(reshape(cv(lg == 0,:,:),nrch,nch_s1));
+            rb_curve{con}{m} = tanh(permute(cv,[2 3 1]));
+            rb_shufcurve{con}{m} = tanh(mean(cvs,[2 3],'omitnan'));
+            rb_trz{con}{m} = trl;
+
+            %z against the shuffles and the max-over-pairs threshold (each shuffle against the OTHERS, as the coupling)
+            mu = mean(s_pk,3);
+            zp = (pk - mu) ./ std(s_pk,0,3);
+            mul = (sum(s_pk,3) - s_pk) / (n_shuf - 1); %mean of the other shuffles
+            varl = (sum(s_pk.^2,3) - s_pk.^2 - (n_shuf - 1)*mul.^2) / (n_shuf - 2); %their variance
+            zs = (s_pk - mul) ./ sqrt(max(varl,0));
+            maxz = max(reshape(zs,[],n_shuf),[],1,'omitnan');
+            rb_thr(m,con) = prctile(maxz, 100*(1 - pair_p));
+            rb_z{con}(:,:,m) = zp;
+            rb_sig{con}(:,:,m) = zp > rb_thr(m,con);
+            rb_ex{con}(:,:,m) = pk - mu;
+        end
+    end
+
+    %L vs LW for every channel pair: the labels shuffled n_shuf times among the pair's trials (group sizes kept), the mean
+    %curves and their strongest |r| rebuilt for both groups. Two-sided, max-over-pairs
+    rbl_diff = cell(1,npair); %{pairs} [V1 ch x S1 ch x A/B] group 2 - group 1 strongest |r| (Fisher z scale)
+    rbl_z = cell(1,npair); %z against the label shuffles
+    rbl_sig = cell(1,npair); %significant
+    rbl_thr = nan(npair,2); % [pairs x A/B] |z| thresholds
+    for k = 1:npair
+        ca = pairs(k,1); %group 1 condition (e.g. L_8)
+        cb = pairs(k,2); %group 2 condition (e.g. LW_8)
+        if all(ismember([ca cb], coupcons)) == false %one of them wasn't analysed
+            continue
+        end
+        nA = sum(resp{ca});
+        nB = sum(resp{cb});
+        nT = nA + nB;
+        disp(['S1: ' pairnames{k} ', L vs LW label shuffles, rate x ' rb_band])
+
+        %relabellings, as in the coupling section: column 1 = the real labels (1 = group 2 trial), then n_shuf shuffles
+        rng('default')
+        W = zeros(nT, n_shuf+1);
+        W(nA+1:end,1) = 1;
+        for s = 1:n_shuf
+            pm = randperm(nT);
+            W(pm(1:nB), s+1) = 1;
+        end
+        WA = 1 - W; %group 1 membership
+
+        rbl_diff{k} = nan(nrch,nch_s1,2);
+        rbl_z{k} = nan(nrch,nch_s1,2);
+        rbl_sig{k} = false(nrch,nch_s1,2);
+        for m = 1:2
+            tcat = cat(2, rb_trz{ca}{m}, rb_trz{cb}{m}); % [lags x trials x V1 ch x S1 ch] group 1's trials first
+            dall = nan(nrch,nch_s1,n_shuf+1); %real difference, then every relabelling's
+            for c1 = 1:nch_s1
+                for iv = 1:nrch
+                    zt = double(tcat(:,:,iv,c1)); % [lags x trials]
+                    okz = double(isnan(zt(1,:)) == false); %V1 trials without spikes are left out
+                    zt(:,okz == 0) = 0;
+                    cB = (zt*W) ./ (okz*W); % [lags x relabellings] group 2's mean curve
+                    cA = (zt*WA) ./ (okz*WA);
+                    dall(iv,c1,:) = reshape(max(abs(cB),[],1) - max(abs(cA),[],1), 1, 1, n_shuf+1);
+                end
+            end
+            sh = dall(:,:,2:end);
+            zp = (dall(:,:,1) - mean(sh,3,'omitnan')) ./ std(sh,0,3,'omitnan');
+            nsh = sum(isnan(sh) == false, 3); %shuffles with a value
+            mul = (sum(sh,3,'omitnan') - sh) ./ (nsh - 1);
+            varl = (sum(sh.^2,3,'omitnan') - sh.^2 - (nsh - 1).*mul.^2) ./ (nsh - 2);
+            zs = (sh - mul) ./ sqrt(max(varl,0));
+            maxz = max(abs(reshape(zs,[],n_shuf)),[],1,'omitnan');
+            rbl_thr(k,m) = prctile(maxz, 100*(1 - pair_p));
+            rbl_diff{k}(:,:,m) = dall(:,:,1);
+            rbl_z{k}(:,:,m) = zp;
+            rbl_sig{k}(:,:,m) = abs(zp) > rbl_thr(k,m);
+        end
+    end
+    clear Vr Sw Sm X R H cv cvs s_pk trl mul varl zs sh dall tcat W WA
+    if mr_clean == 1
+        clear rb_trz %the per-trial curves aren't needed past here
+    end
+    elapsed_time = toc;
+    fprintf('execution time: %.2f seconds\n', elapsed_time);
+end
+if do_S1 == 1 && mr_clean == 1 && plot_pairview == 0
+    clear lfp_s1 %only the viewer would still need it
 end
 
 
@@ -3330,6 +3605,224 @@ end
 
 
 
+%% Data Visualization: V1 spike rate x S1 band LFP
+
+%picture 1: one panel per condition (slider), rows A (waves) / B (size), left = strongest r over the lags (one colour range
+%           per row over all conditions, black squares = significant), right = the lag it sits at, significant pairs only
+%           (grey = not significant; positive = S1 first). With both groups, extra panels per matched pair: left = group 2
+%           - group 1 of the excess over chance (squares = L vs LW test), right = that test's z
+%picture 2: lag curves per condition (slider): rows A / B, left = all pairs, right = the significant pairs. Thin = each
+%           pair (right side only), thick = their mean, dotted = the shuffles' mean (chance level).
+%           NOTE A: pairs can lock at opposite phases, then the thick mean cancels out. Look at the thin ones
+if do_S1 == 1 && do_rb == 1 && plot_rb == 1
+    disp('S1: Making the rate x band pictures')
+
+    if plotsave == 1
+        %create figure folder
+        if isfolder([save_directory '\Figures_StochRes\' animal]) == false
+            mkdir([save_directory '\Figures_StochRes\' animal])
+        end
+    end
+
+    nc = 128; %blue - white - red colour map (0 = white)
+    divmap = [linspace(0,1,nc)' linspace(0.3,1,nc)' ones(nc,1); ones(nc,1) linspace(1,0.2,nc)' linspace(1,0.2,nc)'];
+    [~,vord] = sortrows([chshank(rch) chrow(rch)]); %responsive V1 channels shank by shank, top to bottom
+    [~,sord] = sortrows([chshank_s1 chrow_s1]); %S1 channels shank by shank, top to bottom
+    vbreak = find(diff(chshank(rch(vord))) ~= 0) + 0.5; %between V1 shanks
+    sbreak = find(diff(chshank_s1(sord)) ~= 0) + 0.5; %between S1 shanks
+    ib = find(strcmp(bandnames, rb_band));
+    bndtxt = ['S1 ' rb_band ' (' num2str(bands(ib,1)) '-' num2str(bands(ib,2)) ' Hz)'];
+    rowtxt = {['A: V1 rate x ' bndtxt ' waves'], ['B: V1 rate x ' bndtxt ' size']};
+
+    %one colour range for r per row over all the conditions
+    rblim = ones(1,2);
+    for m = 1:2
+        allv = [];
+        for con = coupcons
+            allv = [allv; reshape(rb_r{con}(:,:,m),[],1)];
+        end
+        rblim(m) = max(abs(allv),[],'omitnan');
+        if isnan(rblim(m)) || rblim(m) == 0
+            rblim(m) = 1;
+        end
+    end
+
+    %panels: each condition, then (both groups) each pair with both conditions analysed
+    panlist = zeros(0,2); % [panels x 2] condition (or pair), 1 = condition / 2 = difference
+    for con = coupcons
+        panlist(end+1,:) = [con 1];
+    end
+    for k = 1:npair
+        if all(ismember(pairs(k,:), coupcons))
+            panlist(end+1,:) = [k 2];
+        end
+    end
+    npan = size(panlist,1);
+    ptags = cell(1,npan); %file name tag of each panel
+
+    rbfig = figure();
+    set(rbfig, 'Position', get(0, 'Screensize'));
+    for ip = 1:npan
+        pan = uipanel(rbfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+            'Tag','condpanel', 'UserData',ip, 'Visible', ip == 1);
+        tl = tiledlayout(pan, 2, 2, 'TileSpacing','compact','Padding','compact');
+        for m = 1:2
+            for side = 1:2
+                ax = nexttile(tl,(m-1)*2 + side);
+                if panlist(ip,2) == 1 %one condition
+                    con = panlist(ip,1);
+                    S = rb_sig{con}(vord,sord,m);
+                    if side == 1 %strongest r
+                        M = rb_r{con}(vord,sord,m); % [V1 rows x S1 columns]
+                        lim = rblim(m);
+                        cbtxt = 'strongest r over the lags';
+                        ttxt = [rowtxt{m} ': ' num2str(sum(S,'all')) ' of ' num2str(numel(S)) ' pairs significant (thr z ' sprintf('%.2f',rb_thr(m,con)) ')'];
+                    else %its lag
+                        M = rb_lag{con}(vord,sord,m);
+                        M(S == false) = NaN;
+                        lim = max(rb_lags{m});
+                        cbtxt = 'lag, ms (+ = S1 first)';
+                        ttxt = [rowtxt{m} ': lag of the strongest r, significant pairs (median ' sprintf('%.0f',median(M,'all','omitnan')) ' ms)'];
+                    end
+                else %pair difference, group 2 - group 1
+                    kk = panlist(ip,1);
+                    ca = pairs(kk,1);
+                    cb = pairs(kk,2);
+                    S = rbl_sig{kk}(vord,sord,m); %significant in the L vs LW test
+                    Dk = rbl_diff{kk}(vord,sord,m);
+                    if side == 1
+                        M = rb_ex{cb}(vord,sord,m) - rb_ex{ca}(vord,sord,m);
+                        cbtxt = [condis{cb} ' - ' condis{ca} ', excess over chance'];
+                        ttxt = [rowtxt{m} ': significant ' num2str(sum(S & Dk > 0,'all')) ' higher / ' num2str(sum(S & Dk < 0,'all')) ' lower in ' condis{cb} ' (thr |z| ' sprintf('%.2f',rbl_thr(kk,m)) ')'];
+                    else
+                        M = rbl_z{kk}(vord,sord,m);
+                        cbtxt = 'z vs the label shuffles';
+                        ttxt = [rowtxt{m} ': ' condis{cb} ' - ' condis{ca} ' test, z'];
+                    end
+                    lim = max(abs(M),[],'all','omitnan');
+                    if isempty(lim) || isnan(lim) || lim == 0
+                        lim = 1;
+                    end
+                end
+                h = imagesc(ax, M);
+                set(h,'AlphaData',isnan(M) == false)
+                colormap(ax,divmap)
+                clim(ax,[-lim lim])
+                cbar = colorbar(ax);
+                cbar.Label.String = cbtxt;
+                hold(ax,'on')
+                [sr,sc] = find(S);
+                plot(ax, sc, sr, 's', 'MarkerEdgeColor','k', 'MarkerSize',5, 'LineWidth',1) %significant pairs
+                for i = 1:numel(vbreak)
+                    yline(ax, vbreak(i), 'Color',[.3 .3 .3])
+                end
+                for i = 1:numel(sbreak)
+                    xline(ax, sbreak(i), 'Color',[.3 .3 .3])
+                end
+                hold(ax,'off')
+                set(ax,'Color',[.88 .88 .88]) %blank (no value / not significant) = grey, white = 0
+                set(ax,'YTick',1:nrch,'YTickLabel',string(chanlist(rch(vord))),'XTick',1:nch_s1,'XTickLabel',string(chanlist_s1(sord)),'FontSize',5)
+                ylabel(ax,'V1 channel (responsive)','FontSize',8)
+                xlabel(ax,'S1 channel','FontSize',8)
+                title(ax, ttxt, 'Interpreter','none','FontSize',8)
+            end
+        end
+        if panlist(ip,2) == 1
+            con = panlist(ip,1);
+            title(tl,{[animal ' ' condis{con} ': V1 spike rate (' num2str(rb_smooth_ms) ' ms smoothing) x ' bndtxt ', every channel pair'], ...
+                [num2str(sum(resp{con})) ' response trials, ' num2str(spec_use_ms(1)) '-' num2str(spec_use_ms(2)) ' ms, condition mean taken out, ' num2str(n_shuf) ' trial shuffles, max-over-pairs p < ' num2str(pair_p) ' (black squares); panel ' num2str(ip) ' of ' num2str(npan)]},'Interpreter','none')
+            ptags{ip} = condis{con};
+        else
+            title(tl,{[animal ' ' pairnames{panlist(ip,1)} ': V1 spike rate x ' bndtxt ', group 2 - group 1; squares = L vs LW label-shuffle test, max-over-pairs'], ...
+                ['panel ' num2str(ip) ' of ' num2str(npan)]},'Interpreter','none')
+            ptags{ip} = strrep(pairnames{panlist(ip,1)},' ','_');
+        end
+    end
+    if npan > 1
+        uicontrol(rbfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+            'String','panel:', 'HorizontalAlignment','right')
+        uicontrol(rbfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+            'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), ...
+            'Callback', @(src,evt) set(findobj(src.Parent,'Tag','condpanel'), {'Visible'}, ...
+            num2cell(cell2mat(get(findobj(src.Parent,'Tag','condpanel'),'UserData')) == round(src.Value))));
+    end
+    drawnow %show it now; the script doesn't wait, it carries on
+
+    %picture 2: lag curves
+    rbcfig = figure();
+    set(rbcfig, 'Position', get(0, 'Screensize'));
+    for ic = 1:numel(coupcons)
+        con = coupcons(ic);
+        pan = uipanel(rbcfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+            'Tag','condpanel', 'UserData',ic, 'Visible', ic == 1);
+        tl = tiledlayout(pan, 2, 2, 'TileSpacing','compact','Padding','compact');
+        for m = 1:2
+            lg = rb_lags{m};
+            C = reshape(rb_curve{con}{m}, nrch*nch_s1, numel(lg)); % [pairs x lags]
+            sg = rb_sig{con}(:,:,m);
+            for side = 1:2
+                ax = nexttile(tl,(m-1)*2 + side);
+                hold(ax,'on')
+                if side == 1
+                    use = true(nrch*nch_s1,1); %all pairs
+                    ttxt = [rowtxt{m} ', all ' num2str(numel(use)) ' pairs'];
+                else
+                    use = sg(:);
+                    ttxt = [rowtxt{m} ', significant pairs (' num2str(sum(use)) ')'];
+                    Ct = [C(use,:) nan(sum(use),1)]'; %every pair's curve as one long line (NaN between pairs)
+                    Xt = repmat([lg NaN]', 1, sum(use));
+                    plot(ax, Xt(:), Ct(:), 'Color',[.75 .75 .75], 'LineWidth',0.3)
+                end
+                if any(use)
+                    plot(ax, lg, mean(C(use,:),1,'omitnan'), 'k-', 'LineWidth',2)
+                else
+                    text(ax,0.5,0.5,'no significant pairs','Units','normalized','HorizontalAlignment','center')
+                end
+                plot(ax, lg, rb_shufcurve{con}{m}, 'k:', 'LineWidth',1) %chance level (shuffles, all pairs)
+                xline(ax,0,'b')
+                hold(ax,'off')
+                xlim(ax,[lg(1) lg(end)])
+                xlabel(ax,'lag, ms (positive = S1 first, V1 after)')
+                ylabel(ax,'r (Fisher-z mean over trials)')
+                title(ax, ttxt, 'Interpreter','none')
+            end
+        end
+        title(tl,{[animal ' ' condis{con} ': V1 spike rate x ' bndtxt ', lag curves (thick = mean over pairs, thin = each significant pair, dotted = trial-shuffle chance level)'], ...
+            [num2str(sum(resp{con})) ' response trials, ' num2str(spec_use_ms(1)) '-' num2str(spec_use_ms(2)) ' ms; condition ' num2str(ic) ' of ' num2str(numel(coupcons))]},'Interpreter','none')
+    end
+    if numel(coupcons) > 1
+        uicontrol(rbcfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+            'String','condition:', 'HorizontalAlignment','right')
+        uicontrol(rbcfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+            'Min',1, 'Max',numel(coupcons), 'Value',1, 'SliderStep',[1 1]/(numel(coupcons)-1), ...
+            'Callback', @(src,evt) set(findobj(src.Parent,'Tag','condpanel'), {'Visible'}, ...
+            num2cell(cell2mat(get(findobj(src.Parent,'Tag','condpanel'),'UserData')) == round(src.Value))));
+    end
+    drawnow
+
+    if plotsave == 1
+        %one PNG per panel, both figures
+        figs = {rbfig, rbcfig};
+        ftags = {['rate_x_' rb_band], ['rate_x_' rb_band '_lagcurves']};
+        fpans = {ptags, condis(coupcons)}; %panel names
+        for i = 1:2
+            fname = sprintf([animal '-' ProbeInfo.Areas{prb} '_Probe' '-' ftags{i}]);
+            pans = findobj(figs{i},'Tag','condpanel');
+            for k = 1:numel(fpans{i})
+                set(pans, {'Visible'}, num2cell([pans.UserData]' == k));
+                pk = findobj(pans,'flat','UserData',k);
+                tlk = findobj(pk,'Type','tiledlayout');
+                exportgraphics(tlk,[save_directory '\Figures_StochRes\' animal '\' fname '-' fpans{i}{k} '.png'],'Resolution',png_res)
+            end
+            set(pans, {'Visible'}, num2cell([pans.UserData]' == 1));
+            set(findobj(figs{i},'Style','slider'),'Value',1);
+        end
+    end
+end
+
+
+
+
 %Now beginning the report and saving
 
 
@@ -3522,6 +4015,38 @@ if do_S1 == 1 && exist('lwl_sig','var') && any(cellfun(@isempty, lwl_sig) == fal
     end
 end
 
+%V1 spike rate x S1 band
+if do_S1 == 1 && do_rb == 1 && exist('rb_sig','var')
+    report(end+1) = "V1 spike rate (" + rb_smooth_ms + " ms smoothing) x S1 " + rb_band + " LFP, strongest r over the lags (A waves +/- " + rb_lagA_ms + " ms, B size +/- " + rb_lagB_ms + " ms; positive lag = S1 first), condition mean out, mains notch " + rb_notch + ", " + n_shuf + " trial shuffles, max-over-pairs p < " + pair_p + ":";
+    for con = coupcons
+        for m = 1:2
+            sg = rb_sig{con}(:,:,m);
+            vb = rb_r{con}(:,:,m);
+            lb = rb_lag{con}(:,:,m);
+            txt = "  " + condis{con} + ", " + rb_names{m} + ": median |r| " + sprintf('%.3f',median(abs(vb),'all','omitnan')) + ", " + sum(sg,'all') + " of " + numel(sg) + " pairs significant";
+            if any(sg,'all')
+                zb = rb_z{con}(:,:,m);
+                zb(sg == false) = NaN;
+                [~,ip] = max(zb(:)); %strongest significant pair
+                [iv,c1] = ind2sub(size(zb), ip);
+                txt = txt + " (" + sum(vb(sg) > 0) + " positive r, median lag " + sprintf('%.0f',median(lb(sg))) + " ms); strongest V1 CH" + chanlist(rch(iv)) + " x S1 CH" + chanlist_s1(c1) + " (r " + sprintf('%.3f',vb(ip)) + " at " + lb(ip) + " ms, z " + sprintf('%.1f',zb(ip)) + ")";
+            end
+            report(end+1) = txt;
+        end
+    end
+    for k = 1:npair
+        if isempty(rbl_sig{k})
+            continue
+        end
+        for m = 1:2
+            sg = rbl_sig{k}(:,:,m);
+            dk = rbl_diff{k}(:,:,m);
+            report(end+1) = "  " + pairnames{k} + ", " + rb_names{m} + " (strongest |r|, label shuffles): " + sum(sg & dk > 0,'all') + " channel pairs higher in " + condis{pairs(k,2)} + ", " + ...
+                sum(sg & dk < 0,'all') + " lower, of " + numel(sg) + " (median difference " + sprintf('%+.4f',median(dk,'all','omitnan')) + ")";
+        end
+    end
+end
+
 %notes collected along the way
 report(end+1) = "Notes:";
 if isempty(run_notes)
@@ -3552,7 +4077,8 @@ setnames = {'animal','region','grpnames','condis_grp','tr_conditional_use','spik
     'resp_ms','pre_resp_ms','pre_end_ms','fake_ms','tmpl_trim','tmpl_iter','chan_z_min','resp_null_prct','resp_method','base_use_ms','peak_win_ms','resp_z','resp_shank_nch','resp_min_ms','resp_together_ms','resp_count_ms','resp_min_spk','keep_qc','qc_plotsave', ...
     'align_ms','max_lag_ms','n_perm','fdr_q', ...
     'do_S1','s1_region','lfp_load_ms','coup_groups','spec_ms','psd_nw','psd_hz','line_out','line_hz', ...
-    'bands','bandnames','env_step_ms','n_shuf','pair_p','do_gc','gc_bin_ms','gc_order','load_ms'};
+    'bands','bandnames','env_step_ms','n_shuf','pair_p','do_gc','gc_bin_ms','gc_order', ...
+    'do_rb','rb_band','rb_smooth_ms','rb_lagA_ms','rb_lagB_ms','rb_stepB_ms','rb_notch','load_ms'};
 settings = struct();
 for i = 1:numel(setnames)
     if exist(setnames{i},'var')
@@ -3573,7 +4099,8 @@ savelist = {'settings','report','run_notes','condis','condgrp','filesused','ntri
     'coh','envr','coh_z','envr_z','coh_sig','envr_sig','coup_thr','coh_ex','envr_ex', ...
     'gc_f','gc_s1v1','gc_v1s1','gc_band_s1v1','gc_band_v1s1','gc_band_net','gc_z_s1v1','gc_z_v1s1','gc_z_net', ...
     'gc_sig_s1v1','gc_sig_v1s1','gc_sig_net','gc_thr','gc_shufmean_s1v1','gc_shufmean_v1s1','gc_ex_s1v1','gc_ex_v1s1','gc_ex_net', ...
-    'lwl_meas','lwl_diff','lwl_z','lwl_sig','lwl_thr'};
+    'lwl_meas','lwl_diff','lwl_z','lwl_sig','lwl_thr', ...
+    'rb_names','rb_lags','rb_r','rb_lag','rb_r0','rb_z','rb_sig','rb_ex','rb_thr','rb_curve','rb_shufcurve','rbl_diff','rbl_z','rbl_sig','rbl_thr'};
 %Quality Control details: how the response trials and responsive channels were found (keep_qc)
 if keep_qc == 1
     savelist = [savelist, {'chan_medz','chan_medz_cond','respchans_cond','respscore','respnull','respthr','resp_tmpl','tmpl_rounds', ...
