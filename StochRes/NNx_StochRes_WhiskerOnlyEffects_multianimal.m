@@ -1,4 +1,4 @@
-% NNx_StochRes_multianimal.m
+% NNx_StochRes_WhiskerOnlyEffects_multianimal.m
 %
 % Description: stochastic resonance (SR) across animals, part 1: does a whisker-only stimulus add NOISE to V1?
 %   The SR idea: whisker-driven activity (from S1 or otherwise) adds noise to V1, and with a visual input that noise
