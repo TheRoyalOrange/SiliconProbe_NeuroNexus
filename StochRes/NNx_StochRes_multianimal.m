@@ -27,8 +27,10 @@
 %   the same files, and its shanks are picked by eye per animal (each channel's trial mean in the probe layout), since
 %   only some shanks sit in the right spot. Step 2: the S1 trials ranked by candidate response metrics (ERP negative
 %   peak, 3-45 Hz power change from each trial's own pre-stim, and absolute 3-45 Hz power after the onset), how much the rankings agree, and each animal's mean TF
-%   picture. The S1 vs V1 trial-by-trial correlation comes next. The S1 sections sit at the end of the script, after
-%   the post-run report (they print their own report_s1).
+%   picture. Step 3: S1 vs V1 trial by trial (rank correlations, and per frequency of the 400-1400 ms % change, tested
+%   against a stim-free null: the same steps on fake trials from the stim-free parts of the same trials, S1 and V1
+%   always the same fake onset). The S1 sections sit at the end of the script, after the post-run report (they print
+%   their own report_s1 / report_s1v1 / report_sp).
 %   Last section (self-contained, its settings at the section top, needs the S1 sections): every trial of an animal
 %   stacked a fixed uV apart, bandpassed, on the V1 channel (2nd kept channel of the highest ShankLabels.Light shank)
 %   and the S1 channel with the most negative trial-mean peak; sliders for the animal and V1 / S1 / both.
@@ -59,6 +61,8 @@
 %       holds no other stimulus; trial_ms matches what the files hold
 %     - (do_s1) S1 = ProbeMaps{2} / Ch_Remove{2}, and dim 3 holds both probes' raw IDs (checked on 20261201-p10:
 %       128 channels, probe 2 = IDs 65-128)
+%     - (do_s1 + do_null) lfp_s1 holds the whole trial (t_lfp), since it is loaded with loadsamp(inkeep) like lfp_raw;
+%       the S1 vs V1 null takes its fake trials from there
 %     - (stacked trials) ShankLabels{V1 probe}.Light has one score per ProbeMaps column (shank)
 %
 % Outputs: saved to <save_directory>\StochRes_multi\StochRes_multi_whisker.mat in the last section (results only,
@@ -143,8 +147,15 @@
 %     s1sp_spec (cell {animals}) - (tc_f x trials) %, each trial's 400-1400 ms % change (as tc_trdlin), median over the
 %       picked S1 channels
 %     sp_rho, sp_p (cell {animals}) - (tc_f x 1) Spearman S1 vs V1 (v1rk_spec) across trials, per frequency
-%     sp_rhoall (animals x tc_f); sp_n, sp_meanrho, sp_pmean, sp_pholm (tc_f x 1) - animals, mean rho via Fisher z,
-%       t-test of z vs 0, Holm over the frequencies; report_sp (string) - its report lines
+%     sp_rhoall (animals x tc_f); sp_n, sp_meanrho (tc_f x 1) - animals, mean rho via Fisher z
+%       (sp_pmean, sp_pholm, the t-test of z vs 0 + Holm: commented out, replaced by the stim-free null)
+%     sp_hasnull (logical) - the null was run (do_null = 1); spuse (1 x animals used) - animals with a real rho
+%     spn_rho (animals x tc_f x null_iter) - Spearman of the stim-free fake trials (same steps, one random fake onset per
+%       trial, the same for S1 and V1); spn_p (animals x tc_f) - one-sided p of the real rho vs its own null
+%     spn_obs, spn_mid (tc_f x 1) - Fisher z: the real mean over animals, the null median; spn_popnull (tc_f x
+%       null_iter) - each draw's mean Fisher z over the same animals; spn_ppop (tc_f x 1) - one-sided p, uncorrected;
+%       spn_thr - corrected z distance (max statistic, 1 - null_alpha); spn_sig (tc_f x 1, logical) - above the null
+%     report_sp (string) - its report lines
 %   Stacked trials (last section):
 %     stk_v1ch, stk_s1ch (animals x 1) - raw channel IDs shown (NaN = animal left out); stk_notes (string) - why;
 %     report_stk (string, lines x 1) - its report lines
@@ -1190,8 +1201,9 @@ if plot_peranimal == 1
         if npan > 1
             uicontrol(sfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
                 'String','animal:', 'HorizontalAlignment','right')
+            set(sfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right arrow keys step the slider too
             uicontrol(sfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
-                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), ...
+                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
                 'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
                 num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
         end
@@ -1412,8 +1424,9 @@ if do_tc == 1 && plot_tc == 1
         if npan > 1
             uicontrol(sfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
                 'String','animal:', 'HorizontalAlignment','right')
+            set(sfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right arrow keys step the slider too
             uicontrol(sfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
-                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), ...
+                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
                 'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
                 num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
         end
@@ -2375,8 +2388,9 @@ if do_s1 == 1
     if npan > 1
         uicontrol(rkfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
             'String','animal:', 'HorizontalAlignment','right')
+        set(rkfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right arrow keys step the slider too
         uicontrol(rkfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
-            'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), ...
+            'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
             'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
             num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
     end
@@ -2521,7 +2535,7 @@ if do_s1 == 1
     s1v1_psr = nan(nS,nV); %signrank
     for i = 1:nS
         for j = 1:nV
-            z = atanh(min(max(s1v1_rho(:,i,j), -0.999), 0.999)); %Fisher z (clipped so rho = +-1 stays finite)
+            z = atanh(min(max(s1v1_rho(:,i,j), -0.999, 'includenan'), 0.999, 'includenan')); %Fisher z (clipped so rho = +-1 stays finite; 'includenan' keeps an animal without data NaN, not -0.999)
             z = z(isnan(z) == false);
             s1v1_n(i,j) = numel(z);
             s1v1_meanrho(i,j) = tanh(mean(z));
@@ -2742,8 +2756,9 @@ if do_s1 == 1
         if npan > 1
             uicontrol(sfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
                 'String','animal:', 'HorizontalAlignment','right')
+            set(sfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right arrow keys step the slider too
             uicontrol(sfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
-                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), ...
+                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
                 'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
                 num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
         end
@@ -2857,8 +2872,12 @@ end
 %each trial's 400-1400 ms % change per frequency (the time course added power: mean over the tc_post windows minus the
 %median of its own tc_base windows, as % of the median baseline over trials), median over the area's channels (S1: the
 %picked shanks; V1: v1rk_spec from the V1 ranking section). Spearman across the trials of each animal = one rho per
-%frequency; across animals mean Fisher z, t-test vs 0, Holm over the frequencies (descriptive: S1 and V1 also co-vary
-%without a stimulus, the stim-free null comes next)
+%frequency; across animals mean Fisher z.
+%S1 and V1 also co-vary without a stimulus, so the rho is tested against a stim-free null, not against 0: fake trials
+%from the stim-free parts of the same trials (the power null's fake onsets), each trial one random fake onset, the SAME
+%one for S1 and V1 (the pairing is kept), then exactly the real steps, null_iter times. Per animal: the share of null
+%rho at least as big as the real one (one-sided). Across animals, draw by draw: the mean Fisher z of the real rho vs
+%the mean Fisher z of each draw; corrected over the frequencies with the max statistic (like the power null)
 if do_s1 == 1
     if exist('v1rk_spec','var') == false
         error('The per-frequency correlation needs v1rk_spec: run the V1 trial ranking section first')
@@ -2913,43 +2932,146 @@ if do_s1 == 1
     end
     clear X PtrL chspec
 
-    %across animals, per frequency: mean Fisher z (back to rho), t-test of z vs 0, Holm over the frequencies
-    spz = atanh(min(max(sp_rhoall, -0.999), 0.999)); %Fisher z (clipped so rho = +-1 stays finite)
+    %across animals, per frequency: mean Fisher z (back to rho)
+    spz = atanh(min(max(sp_rhoall, -0.999, 'includenan'), 0.999, 'includenan')); %Fisher z (clipped so rho = +-1 stays finite; 'includenan' keeps an animal without data NaN, not -0.999)
     sp_n = sum(isnan(spz) == false, 1)'; % [tc_f x 1] animals
     sp_meanrho = tanh(mean(spz, 1, 'omitnan'))'; % [tc_f x 1]
-    sp_pmean = nan(tc_nf,1);
-    for fi = 1:tc_nf
-        if sp_n(fi) >= min_animals
-            [~,sp_pmean(fi)] = ttest(spz(:,fi));
+    %t-test of z vs 0 + Holm, replaced by the stim-free null below: S1 and V1 co-vary without a stimulus, so 0 is the
+    %wrong reference
+    % sp_pmean = nan(tc_nf,1);
+    % for fi = 1:tc_nf
+    %     if sp_n(fi) >= min_animals
+    %         [~,sp_pmean(fi)] = ttest(spz(:,fi));
+    %     end
+    % end
+    % sp_pholm = nan(tc_nf,1);
+    % ok = find(isnan(sp_pmean) == false);
+    % [ps,o] = sort(sp_pmean(ok));
+    % nt = numel(ps);
+    % sp_pholm(ok(o)) = min(1, cummax((nt - (1:nt)' + 1) .* ps));
+
+    %the stim-free null (needs do_null = 1: the whole trial loaded + the power null's fake onsets)
+    spuse = find(all(isnan(sp_rhoall),2) == false)'; %animals with a real rho
+    sp_hasnull = do_null == 1 && isempty(spuse) == false;
+    if sp_hasnull == true
+        if exist('bidx','var') == false
+            error('The S1 vs V1 null needs the fake onsets of the power null: run the stim-free null section (do_null = 1, do_tc = 1) first')
         end
+        disp('S1 vs V1: stim-free null of the per-frequency correlation')
+        tic
+        rng(rng_seed) %the same null on a re-run
+        spn_rho = nan(nmice, tc_nf, null_iter); % [animals x tc_f x iterations] Spearman of the fake trials
+        spn_p = nan(nmice, tc_nf); % [animals x tc_f] one-sided p of the real rho vs its own null
+        for m = spuse
+            ntr = ntrials(m);
+
+            %each area: the spectra of every stim-free window (wst), then each fake onset's change and baseline
+            numA = cell(1,2); %{V1, S1} [(freqs*channels) x (trials*fake onsets)] uV^2/Hz, mean of the post windows minus the baseline, column = trial + (onset-1)*trials
+            baseA = cell(1,2); %{V1, S1} the same shape, median of the baseline windows
+            nchA = zeros(1,2);
+            for ar = 1:2
+                if ar == 1
+                    X = lfp_raw{m}; % [trials x t_lfp x kept V1 channels] uV, single
+                else
+                    X = lfp_s1{m}(:,:,s1_use{m}); % [trials x t_lfp x picked S1 channels] uV, single
+                end
+                nch = size(X,3);
+                PL = zeros(tc_nf,nch,ntr,nw,'single'); % [freqs x channels x trials x windows] uV^2/Hz
+                for ch = 1:nch
+                    for iw = 1:nw
+                        Y0 = double(X(:, t_lfp >= wst(iw) & t_lfp < wst(iw) + tc_win_ms, ch))'; % [window samples x trials]
+                        Y0 = Y0 - mean(Y0,1); %each trial's own mean out
+                        P = zeros(tc_nfft/2+1, ntr);
+                        for j = 1:tc_ntap
+                            Y = fft(Y0 .* tc_tapers(:,j), tc_nfft);
+                            P = P + abs(Y(1:tc_nfft/2+1,:)).^2;
+                        end
+                        P = P / tc_ntap / fs; %one-sided power spectral density, uV^2/Hz (same as the time course)
+                        P(2:end-1,:) = 2*P(2:end-1,:);
+                        PL(:,ch,:,iw) = reshape(P(tc_fkeep,:), tc_nf, 1, ntr);
+                    end
+                end
+                B = zeros(tc_nf,nch,ntr,nt0,'single'); %each fake onset's baseline
+                N = zeros(tc_nf,nch,ntr,nt0,'single'); %and its post windows minus that baseline
+                for v = 1:nt0
+                    B(:,:,:,v) = median(PL(:,:,:,bidx(v,:)),4);
+                    N(:,:,:,v) = mean(PL(:,:,:,pidx(v,:)),4) - B(:,:,:,v);
+                end
+                baseA{ar} = reshape(B, tc_nf*nch, ntr*nt0);
+                numA{ar} = reshape(N, tc_nf*nch, ntr*nt0);
+                nchA(ar) = nch;
+            end
+            clear X PL B N P Y Y0
+
+            %the draws: each trial a random fake onset (the same for S1 and V1), the real steps, Spearman per frequency
+            for it = 1:null_iter
+                pick = randi(nt0, ntr, 1); %each trial's fake onset
+                cols = (1:ntr)' + (pick-1)*ntr; %its column in numA / baseA
+                rnk = cell(1,2); %{V1, S1} [trials x freqs] ranks of the % change
+                for ar = 1:2
+                    pct = 100 * numA{ar}(:,cols) ./ median(baseA{ar}(:,cols),2); % [(freqs*channels) x trials] % change, as tc_trdlin
+                    spec = reshape(median(reshape(pct, tc_nf, nchA(ar), ntr),2), tc_nf, ntr); % [freqs x trials] median over channels
+                    rnk{ar} = tiedrank(double(spec')); %ranks of the trials, per frequency (column)
+                end
+                r1 = rnk{1} - mean(rnk{1},1);
+                r2 = rnk{2} - mean(rnk{2},1);
+                spn_rho(m,:,it) = sum(r1.*r2,1) ./ sqrt(sum(r1.^2,1) .* sum(r2.^2,1)); %Pearson of the ranks = Spearman
+            end
+            spn_p(m,:) = (1 + sum(spn_rho(m,:,:) >= sp_rhoall(m,:), 3)) / (null_iter + 1);
+            spn_p(m, isnan(sp_rhoall(m,:))) = NaN; %no real rho, no p
+        end
+        clear numA baseA pct spec rnk r1 r2
+
+        %across animals, draw by draw: the real mean Fisher z vs each draw's mean Fisher z over the same animals
+        spn_obs = mean(spz, 1, 'omitnan')'; % [tc_f x 1] z, the real mean
+        spn_popnull = reshape(mean(atanh(min(max(spn_rho(spuse,:,:), -0.999, 'includenan'), 0.999, 'includenan')), 1, 'omitnan'), tc_nf, null_iter); % [tc_f x iterations] z
+        spn_mid = median(spn_popnull, 2); % [tc_f x 1] z, the null median
+        spn_ppop = (1 + sum(spn_popnull >= spn_obs, 2)) / (null_iter + 1); % [tc_f x 1] one-sided, uncorrected
+        spn_thr = prctile(max(spn_popnull - spn_mid, [], 1), 100*(1 - null_alpha)); %z above the null median, corrected over frequencies (max statistic)
+        spn_sig = spn_obs - spn_mid > spn_thr; % [tc_f x 1] real rho above the null, corrected
+        elapsed_time = toc;
+        fprintf('S1 vs V1 null execution time: %.2f seconds\n', elapsed_time);
     end
-    sp_pholm = nan(tc_nf,1);
-    ok = find(isnan(sp_pmean) == false);
-    [ps,o] = sort(sp_pmean(ok));
-    nt = numel(ps);
-    sp_pholm(ok(o)) = min(1, cummax((nt - (1:nt)' + 1) .* ps));
 end
 
 
 %% Data Visualization: S1 vs V1 per-frequency trial correlation
 
-%rho vs frequency: each animal thin, the mean over animals bold, stars where Holm p < 0.05 (only needs the section above)
+%figure 1, rho vs frequency: each animal thin, the mean over animals bold, on top of the stim-free null of that mean
+%(grey: median and 2.5-97.5 percentile band); red marks = frequencies above the null, corrected over frequencies
+%figure 2, one panel per animal (slider, or the left / right arrow keys): its real rho vs its own stim-free null
+%(only needs the section above)
 if do_s1 == 1
     if color_animals == 1
         anicols = lines(nmice); %one colour per animal
     else
         anicols = repmat([0.5 0.5 0.5],nmice,1);
     end
+    nullcol = [0.85 0.85 0.85]; %the null band
+    sigcol = [0.85 0.1 0.1]; %the significance marks
+
+    %--- figure 1: across animals ---
     spfig = figure();
     hold on
+    if sp_hasnull == true
+        snlo = tanh(prctile(spn_popnull,2.5,2)); %z back to rho
+        snhi = tanh(prctile(spn_popnull,97.5,2));
+        patch([tc_f; flipud(tc_f)], [snlo; flipud(snhi)], nullcol, 'EdgeColor','none', ...
+            'DisplayName',"null 95% (stim-free, " + null_iter + " draws)")
+        plot(tc_f, tanh(spn_mid), '-', 'Color',[0.5 0.5 0.5], 'LineWidth',1.5, 'DisplayName','null median')
+    end
     for m = 1:nmice
         if all(isnan(sp_rhoall(m,:))) == false
             plot(tc_f, sp_rhoall(m,:), '-', 'Color',anicols(m,:), 'LineWidth',0.75, 'DisplayName',mice(m))
         end
     end
     plot(tc_f, sp_meanrho, 'k-', 'LineWidth',2.5, 'DisplayName','mean (Fisher z)')
-    sigf = sp_pholm < 0.05;
-    plot(tc_f(sigf), 0.95*ones(nnz(sigf),1), 'k*', 'DisplayName','Holm p < 0.05')
+    % sigf = sp_pholm < 0.05; (the t-test vs 0 is replaced by the stim-free null)
+    % plot(tc_f(sigf), 0.95*ones(nnz(sigf),1), 'k*', 'DisplayName','Holm p < 0.05')
+    if sp_hasnull == true
+        plot(tc_f(spn_sig), -0.95*ones(nnz(spn_sig),1), 's', 'Color',sigcol, 'MarkerFaceColor',sigcol, ...
+            'MarkerSize',6, 'DisplayName',"above the null (corrected, alpha = " + null_alpha + ")")
+    end
     yline(0, 'k', 'HandleVisibility','off')
     hold off
     xlim([tc_f(1) tc_f(end)])
@@ -2957,27 +3079,93 @@ if do_s1 == 1
     xlabel('Hz')
     ylabel('Spearman rho, S1 vs V1 across trials')
     legend('Location','eastoutside', 'Interpreter','none')
-    title({"S1 vs V1 per frequency: 400-1400 ms % change of each trial, " + max(sp_n) + " animals", ...
-        "mean via Fisher z, t-test vs 0, Holm over " + nnz(isnan(sp_pmean) == false) + " frequencies " + ...
-        "(S1 and V1 also co-vary without a stimulus: the stim-free null comes next)"}, 'FontSize',9)
+    if sp_hasnull == true
+        sptest = ["null = the same steps on stim-free fake trials (one random fake onset per trial, the same for S1 and V1)", ...
+            null_iter + " draws; one-sided (stim > stim-free), max-statistic corrected over frequencies"];
+    else
+        sptest = "no stim-free null (do_null = 0): descriptive only, S1 and V1 also co-vary without a stimulus";
+    end
+    title(["S1 vs V1 per frequency: 400-1400 ms % change of each trial, " + max(sp_n) + " animals, mean via Fisher z", ...
+        sptest], 'FontSize',9)
     drawnow
+
+    %--- figure 2: each animal vs its own null ---
+    if sp_hasnull == true
+        spnfig = figure('WindowKeyPressFcn',@animalslider_keypress); %left / right arrow keys step the slider
+        set(spnfig, 'Position', get(0, 'Screensize'));
+        for a = 1:numel(spuse)
+            m = spuse(a);
+            rn = reshape(spn_rho(m,:,:), tc_nf, null_iter); % [tc_f x iterations] this animal's null rho
+            pan = uipanel(spnfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+                'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
+            ax = axes(pan);
+            hold(ax,'on')
+            patch(ax, [tc_f; flipud(tc_f)], [prctile(rn,2.5,2); flipud(prctile(rn,97.5,2))], nullcol, 'EdgeColor','none', ...
+                'DisplayName','null 95%')
+            plot(ax, tc_f, median(rn,2), '-', 'Color',[0.5 0.5 0.5], 'LineWidth',1.5, 'DisplayName','null median')
+            plot(ax, tc_f, sp_rhoall(m,:), 'k-', 'LineWidth',2, 'DisplayName','real trials')
+            sigan = spn_p(m,:)' < 0.05;
+            plot(ax, tc_f(sigan), -0.95*ones(nnz(sigan),1), 's', 'Color',sigcol, 'MarkerFaceColor',sigcol, ...
+                'MarkerSize',5, 'DisplayName','p < 0.05 (one-sided, uncorrected)')
+            yline(ax, 0, 'k', 'HandleVisibility','off')
+            hold(ax,'off')
+            xlim(ax, [tc_f(1) tc_f(end)])
+            ylim(ax, [-1 1])
+            xlabel(ax, 'Hz')
+            ylabel(ax, 'Spearman rho, S1 vs V1 across trials')
+            legend(ax, 'Location','eastoutside')
+            title(ax, {char(mice(m) + ": " + ntrials(m) + " trials, real rho vs its stim-free null"), ...
+                char(null_iter + " draws, each trial one of " + nt0 + " fake onsets (the same for S1 and V1)")}, ...
+                'Interpreter','none', 'FontSize',9)
+        end
+
+        %the slider (finds the panels by their Tag, so it still works in the saved figure)
+        npan = numel(spuse);
+        if npan > 1
+            uicontrol(spnfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+                'String','animal:', 'HorizontalAlignment','right')
+            uicontrol(spnfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
+                'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
+                num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
+        end
+        drawnow
+    end
 
     if plotsave == 1
         if isfolder([save_directory '\Figures_StochResMulti']) == false
             mkdir([save_directory '\Figures_StochResMulti'])
         end
         savefig(spfig,[save_directory '\Figures_StochResMulti\S1V1_perfreq_corr'],'compact')
+        if sp_hasnull == true
+            savefig(spnfig,[save_directory '\Figures_StochResMulti\S1V1_perfreq_corr_null_peranimal'],'compact')
+        end
     end
 
     %the per-frequency part of the report
     report_sp = strings(0,1);
-    report_sp(end+1) = "S1 vs V1 per-frequency trial correlation (400-1400 ms % change, Spearman, mean via Fisher z, Holm over frequencies):";
-    if any(sigf)
-        report_sp(end+1) = "   Holm p < 0.05 at " + strjoin(compose("%.1f Hz (rho %.2f)", [tc_f(sigf) sp_meanrho(sigf)]), ", ");
+    report_sp(end+1) = "S1 vs V1 per-frequency trial correlation (400-1400 ms % change, Spearman, mean via Fisher z):";
+    % if any(sigf) (the t-test vs 0 is replaced by the stim-free null)
+    %     report_sp(end+1) = "   Holm p < 0.05 at " + strjoin(compose("%.1f Hz (rho %.2f)", [tc_f(sigf) sp_meanrho(sigf)]), ", ");
+    % else
+    %     report_sp(end+1) = "   no frequency with Holm p < 0.05";
+    % end
+    if sp_hasnull == true
+        report_sp(end+1) = "   vs the stim-free null: " + null_iter + " draws, " + nt0 + " fake onsets per trial, " + ...
+            "one-sided, max-statistic corrected over frequencies";
+        if any(spn_sig)
+            report_sp(end+1) = "   above the null at " + strjoin(compose("%.1f Hz (rho %.2f, null %.2f)", ...
+                [tc_f(spn_sig) tanh(spn_obs(spn_sig)) tanh(spn_mid(spn_sig))]), ", ");
+        else
+            report_sp(end+1) = "   no frequency above the null (corrected)";
+        end
+        for m = spuse
+            report_sp(end+1) = "   " + mice(m) + ": " + nnz(spn_p(m,:) < 0.05) + " of " + tc_nf + ...
+                " frequencies with p < 0.05 vs its own null (uncorrected)"; %#ok<SAGROW>
+        end
     else
-        report_sp(end+1) = "   no frequency with Holm p < 0.05";
+        report_sp(end+1) = "   no stim-free null (do_null = 0): descriptive only, S1 and V1 also co-vary without a stimulus";
     end
-    report_sp(end+1) = "   (S1 and V1 also co-vary without a stimulus: the stim-free null comes next)";
     disp(join(report_sp, newline))
 end
 
@@ -3102,7 +3290,7 @@ if npan > 1
     uicontrol(stkfig, 'Style','text', 'Units','normalized', 'Position',[0.02 0.008 0.08 0.03], ...
         'String','animal:', 'HorizontalAlignment','right')
     uicontrol(stkfig, 'Style','slider', 'Units','normalized', 'Position',[0.11 0.01 0.35 0.03], ...
-        'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), ...
+        'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
         'Callback', @(src,evt) set(findobj(src.Parent,'Tag','stkpanel'), {'Visible'}, ...
         num2cell(cell2mat(get(findobj(src.Parent,'Tag','stkpanel'),'UserData')) == round(src.Value))));
 end
@@ -3111,9 +3299,10 @@ end
 uicontrol(stkfig, 'Style','text', 'Units','normalized', 'Position',[0.5 0.008 0.2 0.03], ...
     'String','view (1 = V1, 2 = probe 2, 3 = both):', 'HorizontalAlignment','right')
 uicontrol(stkfig, 'Style','slider', 'Units','normalized', 'Position',[0.71 0.01 0.2 0.03], ...
-    'Min',1, 'Max',3, 'Value',3, 'SliderStep',[0.5 0.5], ...
+    'Min',1, 'Max',3, 'Value',3, 'SliderStep',[0.5 0.5], 'Tag','viewslider', ...
     'Callback', @(src,evt) set(findobj(src.Parent,'Tag','stkline'), {'Visible'}, ...
     num2cell(cell2mat(get(findobj(src.Parent,'Tag','stkline'),'UserData')) ~= 3 - round(src.Value))));
+set(stkfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right = animal, up / down = view, no click on the bars needed
 drawnow
 
 if plotsave == 1
@@ -3131,5 +3320,38 @@ for m = stkuse
 end
 report_stk = [report_stk(:); "   " + stk_notes(:)]; %(:) = both columns, (end+1) grows them into rows
 disp(join(report_stk, newline))
+
+
+
+
+%Now the local functions for the slider figures. MATLAB wants these at the very end of the script
+
+function animalslider_keypress(fig,evt)
+%keys for the slider figures, no need to click a slider bar first: left / right = previous / next animal (the
+%'animalslider'), up / down = the 'viewslider' if the figure has one (stacked trials: V1 / probe 2 / both)
+switch evt.Key
+    case 'rightarrow'
+        tag = 'animalslider';
+        step = 1;
+    case 'leftarrow'
+        tag = 'animalslider';
+        step = -1;
+    case 'uparrow'
+        tag = 'viewslider';
+        step = 1;
+    case 'downarrow'
+        tag = 'viewslider';
+        step = -1;
+    otherwise
+        return
+end
+sl = findobj(fig,'Tag',tag);
+co = get(fig,'CurrentObject');
+if isempty(sl) == true || (isempty(co) == false && ismember(co, findobj(fig,'Style','slider')))
+    return %no such slider, or a slider was clicked and has the keyboard (it then steps on its own)
+end
+sl.Value = min(max(sl.Value + step, sl.Min), sl.Max);
+sl.Callback(sl,[]) %the slider's own callback does the rest (shows that animal's panel, or that view)
+end
 
 
