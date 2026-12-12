@@ -27,19 +27,41 @@
 %   the same files, and its shanks are picked by eye per animal (each channel's trial mean in the probe layout), since
 %   only some shanks sit in the right spot. Step 2: the S1 trials ranked by candidate response metrics (ERP negative
 %   peak, 3-45 Hz power change from each trial's own pre-stim, and absolute 3-45 Hz power after the onset), how much the rankings agree, and each animal's mean TF
-%   picture. Step 3: S1 vs V1 trial by trial (rank correlations, and per frequency of the 400-1400 ms % change, tested
+%   picture. Step 3: S1 vs V1 trial by trial (rank correlations, and per frequency of the null_post_ms % change, tested
 %   against a stim-free null: the same steps on fake trials from the stim-free parts of the same trials, S1 and V1
 %   always the same fake onset). The S1 sections sit at the end of the script, after the post-run report (they print
 %   their own report_s1 / report_s1v1 / report_sp).
 %   Last section (self-contained, its settings at the section top, needs the S1 sections): every trial of an animal
 %   stacked a fixed uV apart, bandpassed, on the V1 channel (2nd kept channel of the highest ShankLabels.Light shank)
 %   and the S1 channel with the most negative trial-mean peak; sliders for the animal and V1 / S1 / both.
+%   S1 vs V1 coupling (after the stacked trials, do_coh = 1): do S1 and V1 oscillate together after the stimulus, and
+%   which way does it go? Every kept V1 channel x every S1 signal (coh_s1_mode: picked-shank channels, shank means or one
+%   mean), the LFP as stored (no ERP taken out: V1 has none): coherence and |imaginary coherency| (blind to zero-lag
+%   shared signal), the phase lag per band (coh_bands; + = S1 leads; descriptive only) and spectral Granger (S1 -> V1,
+%   V1 -> S1, and net minus the time-reversed net: blind to zero-lag shared signal too), band means in the post
+%   segment (null_post_ms, one stretch per trial), each pair tested
+%   against its own stim-free null (stim-free segments of the same trials), corrected over pairs with clusters of
+%   neighboring pairs (coh_clust_mode, as the envelope coupling), shown pair by pair (chan x chan heatmaps of that z).
+%   A TEMPORARY section right before it compares S1 as channels vs shank means vs one mean (no null), to pick coh_s1_mode.
+%   S1 vs V1 band-power envelope coupling (last, do_env = 1): do S1 and V1 band POWER go up and down together after
+%   the stimulus, at any phase (SR needs added noise, not phase locking)? Every kept V1 channel x every S1 channel of
+%   the picked shanks, per env_bands band: Hilbert envelopes in env_bin_ms bins, the envelope correlation and the
+%   orthogonalized one (both ways, averaged; blind to zero-lag shared signal) in the post segment (null_post_ms, one
+%   stretch per trial), each minus its trial-shuffle predictor (what the shared stimulus-locked power time course gives
+%   on its own); each pair's excess as a z vs its own stim-free null, corrected over pairs with clusters of neighboring
+%   pairs (env_clust_mode). Lead / lag (excess envelope cross-correlation peak) is descriptive only.
 %   Later parts (not here yet): the MUA SR measures (L vs LW response size / AUC, trial-to-trial correlation).
 %
 % Inputs:
 %   User-set config (Setup section): mice, region, condis, tr_conditional_use, directories, windows (ms), filter,
-%     FA and 1/f settings, time course, null, S1 (do_s1, s1_plot_ms, rk_*, tf_*), plot toggles
-%   Typed in while running (do_s1 = 1): the S1 shanks to use per animal (inputdlg), then confirm or redo (questdlg)
+%     FA and 1/f settings, time course, null, S1 (do_s1, s1_plot_ms, s1_shanks_set, rk_*, tf_*), S1 vs V1 coupling
+%     (do_coh, coh_bands, coh_ntop (TEMPORARY test only), coh_s1_mode, gc_bin_ms, gc_order, coh_clust_z,
+%     coh_clust_mode), envelope coupling
+%     (do_env, env_bands, env_bin_ms, env_lag_ms, env_edge_ms, env_clust_z, env_clust_mode), plot toggles
+%     s1_shanks_set (cell {mice entries}) - (1 x shanks) S1 shanks (ProbeMaps columns) per animal, in mice order;
+%       an empty entry or {} = that animal is picked by eye
+%   Typed in while running (do_s1 = 1): the S1 shanks to use per animal not set in s1_shanks_set (inputdlg), then
+%     confirm or redo (questdlg; skipped when every animal is set)
 %   <lfp_dir>\<animal>\<animal>-<stim>-LFP.mat, picked with uipickfiles (all animals at once), variables:
 %     stim_lfp_stimchunks (double, trials x samples x channels) - LFP in uV, 1 kHz, stimulus onset at sample
 %       stim_onset_lfp (5001), -5000 to +9999 ms (NNx_BaseAnalysis.m, pre_second = 5, post_second = 10);
@@ -144,7 +166,7 @@
 %     s1v1_p, s1v1_psr, s1v1_pholm (3 x 4) - t-test and signrank of z vs 0, Holm-corrected t-test p (over the pairs)
 %     report_s1v1 (string, lines x 1) - the S1 vs V1 part of the report
 %   S1 vs V1 per frequency (do_s1 = 1, after the V1 ranking):
-%     s1sp_spec (cell {animals}) - (tc_f x trials) %, each trial's 400-1400 ms % change (as tc_trdlin), median over the
+%     s1sp_spec (cell {animals}) - (tc_f x trials) %, each trial's null_post_ms % change (as tc_trdlin), median over the
 %       picked S1 channels
 %     sp_rho, sp_p (cell {animals}) - (tc_f x 1) Spearman S1 vs V1 (v1rk_spec) across trials, per frequency
 %     sp_rhoall (animals x tc_f); sp_n, sp_meanrho (tc_f x 1) - animals, mean rho via Fisher z
@@ -159,6 +181,51 @@
 %   Stacked trials (last section):
 %     stk_v1ch, stk_s1ch (animals x 1) - raw channel IDs shown (NaN = animal left out); stk_notes (string) - why;
 %     report_stk (string, lines x 1) - its report lines
+%   S1 as channels, shank means or one mean (TEMPORARY section, real post-stim trials only):
+%     ct_f (freqs x 1) Hz; ct_shanks (cell {animals}) - (1 x shanks) picked shanks; ct_nsc (animals x 1) S1 channels
+%     ct_v1ch, ct_s1ch (cell {animals}) - (channels x 1) columns of lfp_raw / lfp_s1 used: the top coh_ntop kept
+%       channels of each shank (V1: every shank, S1: the picked shanks), shank by shank, top to bottom
+%     ct_coh, ct_icoh (cell {animals}) - (freqs x S1 signals x V1 channels) coherence, |imaginary coherency| over
+%       ct_post_ms; S1 signals = the picked channels, then each shank's mean LFP, then the one mean
+%     report_cohtest (string) - band means of each way
+%   S1 vs V1 coupling (do_coh = 1; band means over coh_bands of the post segment (null_post_ms, one per trial,
+%   multitaper with coh_nw = the time course's +/- Hz smoothing); tested measures in coh_names order: coherence,
+%   |imaginary coherency|, Granger S1 -> V1, Granger V1 -> S1, Granger net minus the time-reversed net (net = S1 -> V1
+%   minus V1 -> S1, not tested on its own) (coh_hmnames adds the phase lag, the figure's last row); V1 in chanlist
+%   order, S1 in coh_s1lab order):
+%     coh_s1lab (cell {animals}) - (1 x S1 signals) string, what each S1 signal is, shank by shank, top to bottom
+%     coh_s1sh, coh_s1row (cell {animals}) - (1 x S1 signals) shank (NaN for the one mean) and ProbeMaps row (1 for
+%       shank means and the one mean) of each S1 signal, for the cluster neighbors
+%     coh_f (freqs x 1) Hz - the frequencies used (only those inside coh_bands); coh_t0s (1 x onsets) ms - the fake
+%       onsets of the stim-free segments, coh_nt0 of them
+%     coh_pair (cell {animals}) - (V1 ch x S1 signals x bands x 5 measures) single, the real post band means
+%     coh_lagpair (cell {animals}) - (V1 ch x S1 signals x bands) ms, the real post phase lag, + = S1 leads V1
+%       (descriptive, not tested)
+%     coh_pairz, coh_pairp, coh_pairnmid (cell {animals}) - (V1 ch x S1 signals x bands x 5) each pair's real post vs
+%       its own null_iter stim-free draws: robust z (median, 1.4826 x MAD of its draws), uncorrected p and the null
+%       median. One-sided (above) except the time-reversed Granger (two-sided); coh_side (1 x 5) says which
+%     coh_clid, coh_clsig (cell {animals}) - the same shape: cluster number (0 = none) of each pair (z > coh_clust_z,
+%       time-reversed Granger also z < -coh_clust_z, neighbors by coh_clust_mode), logical in a significant cluster
+%     coh_clmass, coh_clp (cell {animals}{bands x 5}) - (1 x clusters) each real cluster's mass (sum of z, negative for
+%       time-reversed Granger clusters below) and p vs the draws' largest cluster |mass|; coh_clthr (animals x bands x 5) - the
+%       |mass| threshold (1 - null_alpha percentile); cohuse (1 x animals used) - animals with pairs
+%     report_coh (string) - its report lines
+%   S1 vs V1 envelope coupling (do_env = 1; post segment = null_post_ms; measures in env_names order: envelope
+%   correlation, orthogonalized envelope correlation; V1 in chanlist order, S1 in env_s1ch order):
+%     env_s1ch, env_s1lab, env_s1sh, env_s1row (cell {animals}) - (1 x S1 ch) raw channel ID, label, shank, ProbeMaps
+%       row of the S1 channels used (the picked shanks), shank by shank, top to bottom
+%     env_t0s (1 x onsets) ms - the fake onsets of the stim-free segments, env_nt0 of them; env_lags (1 x lags) ms
+%     env_pair (cell {animals}) - (V1 ch x S1 ch x bands x 2) real post correlation minus its trial-shuffle predictor
+%       (the tested value); env_raw, env_shuf the same shape: the correlation and the predictor on their own
+%     env_lagpair (cell {animals}) - (V1 ch x S1 ch x bands) ms, peak of the excess envelope cross-correlation within
+%       +/- env_lag_ms, + = S1 power leads V1 (descriptive)
+%     env_pairz, env_pairp (cell {animals}) - (V1 ch x S1 ch x bands x 2) real post excess as a robust z vs the pair's
+%       own null_iter stim-free draws (median, 1.4826 x MAD), and its uncorrected one-sided p
+%     env_clid, env_clsig (cell {animals}) - the same shape: cluster number (0 = none) of each pair (z > env_clust_z,
+%       neighbors by env_clust_mode), logical in a significant cluster
+%     env_clmass, env_clp (cell {animals}{bands x 2}) - (1 x clusters) each real cluster's mass (sum of z) and p vs the
+%       draws' largest cluster mass; env_clthr (animals x bands x 2) - the mass threshold (1 - null_alpha percentile)
+%     envuse (1 x animals used) - animals with pairs; report_env (string) - its report lines
 %   Across animals (NOT MADE while the Pre vs Post stats are commented out):
 %     am_vals (cell {measures}) - (animals x windows) per-animal values (channel medians; FA dim as is)
 %     am_names, am_labels (string, 1 x measures) - measure keys and labels
@@ -168,6 +235,19 @@
 %   mask format, tr_remove_conditional sets); uipickfiles.m; Signal Processing Toolbox (butter, zp2sos, filtfilt,
 %   dpss); Statistics Toolbox (factoran, ttest, signrank); MATLAB R2022a+ (clim, tiledlayout, boxchart).
 %   The 1/f fit is the one in NNx_StochRes_MUA_singleanimal.m / NNx_LFPCorrelation_LvsLW.m.
+%   The S1 vs V1 coupling needs the S1 loading + shank pick sections run first, and do_null = 1 at loading (the whole
+%   trial kept for the stim-free draws); it makes its own tapers, segments and fake onsets, so the time course / null
+%   sections don't have to run. Its Granger (Whittle's recursion + Geweke) is the one in
+%   NNx_StochRes_MUA_singleanimal.m. MATLAB R2020b+ (pagemtimes); graph / conncomp (base MATLAB) for the clusters.
+%   Its cluster neighbors rest on the same flagged contracts as the envelope's (below).
+%   Inferred data contracts (coupling, flagged): averaging gc_bin_ms samples is enough downsampling for Granger (the
+%   LFP is only lowpassed at 300 Hz upstream, so a little 100-300 Hz power folds back in; it's small at these levels)
+%   The envelope coupling needs the same (S1 sections, do_null = 1) and makes its own segments; hilbert (Signal
+%   Processing Toolbox), graph / conncomp (base MATLAB), prctile (Statistics Toolbox).
+%   Inferred data contracts (envelope, flagged): a ProbeMaps row is the same depth on every shank (the "same row, next
+%   shank" neighbors depend on it); "next" = the next KEPT channel, so a removed channel doesn't break a cluster and two
+%   picked S1 shanks with an unpicked one between them still count as neighbors; each trial is bandpassed whole, and
+%   env_edge_ms keeps the stim-free segments away from the filter / Hilbert edges at the trial ends
 %
 
 %% Setup: Specify Animals, Conditions, and Analysis Info
@@ -242,7 +322,7 @@ tc_lf_hz = [5 45]; %Hz, low band power (rhythms INCLUDED); the high band is hf_h
 do_null = 1;
     % 0 = no
     % 1 = yes
-null_post_ms = [400 1400]; %ms post stimulus, the stretch whose added-power spectrum is compared
+null_post_ms = [400 1000]; %ms post stimulus, the stretch whose added-power spectrum is compared
 null_excl_ms = [0 4000]; %ms, never used for the null (stimulus + its response); the null uses the rest of the trial
 null_iter = 1000; %how many null spectra
 null_alpha = 0.05; %frequencies outside the null, corrected over all frequencies (max statistic)
@@ -254,11 +334,15 @@ do_s1 = 1;
     % 0 = no
     % 1 = yes
 s1_plot_ms = [-100 500]; %ms, the stretch of each channel's trial mean shown for the shank pick
+s1_shanks_set = {}; %S1 shanks per mice entry, to skip the pick by eye (e.g. {[2 3], [1 2], ...}; an empty entry = pick
+    %that animal by eye); {} = pick every animal by eye
 %ranking the S1 trials (picked shanks only): which metric, and how much do the rankings agree?
 rk_peak_ms = [0 200]; %ms, window for each trial's largest negative peak
-rk_psd_ms = [400 1400]; %ms, window for each trial's spectrum (multitaper, psd_nw)
+rk_psd_ms = null_post_ms; %ms, window for each trial's spectrum (multitaper, psd_nw); the post window, so S1 and V1 trials are ranked on the same stretch
+% rk_psd_ms = [400 1400]; %(its own number before: now follows null_post_ms, so changing the post window keeps S1 and V1 matched)
 rk_lf_hz = [3 45]; %Hz, low band power
-rk_pre_ms = [-1300 -300]; %ms, each trial's own baseline for the 3-45 Hz change (same length as rk_psd_ms)
+rk_pre_ms = [-300-diff(rk_psd_ms) -300]; %ms, each trial's own baseline for the 3-45 Hz change (same length as rk_psd_ms, ending 300 ms before the stimulus)
+% rk_pre_ms = [-1300 -300]; %(fixed length before: now follows rk_psd_ms's length)
 rk_psd_hz = [3 80]; %Hz, the spectrum kept and shown in the example plots
 rk_npkch = 3; %the negative peak uses only this many picked channels: those with the most negative trial-mean peak
 rk_next = 1; %how many trials at each end (weakest / strongest) are averaged for the example plots
@@ -269,10 +353,48 @@ tf_plot_ms = [-500 2500]; %ms, TF picture range
 tf_raw = 0;
     % 0 = dB change from the pre-stim baseline (pre_ms)
     % 1 = raw dB (1/f dominates, the change over time is hard to see)
-%ranking the V1 trials (every kept V1 channel; needs do_tc = 1): each trial's 400-1400 ms % change per frequency
+%ranking the V1 trials (every kept V1 channel; needs do_tc = 1): each trial's null_post_ms % change per frequency
 %(time course, null_post_ms windows), median over channels, summed over each range's frequencies
 v1rk_bands = [8 20; 25 45; 3 45]; %Hz, one ranking per row
 v1rk_sum = [1 2]; %rows of v1rk_bands added together for the 4th ranking (8-20 + 25-45)
+
+%%%S1 vs V1 coherence + Granger (do the two areas oscillate together after the stimulus, and which way does it go?)%%%
+%coherence (+ its imaginary part, blind to a zero-lag signal both probes share, like a common reference), the phase lag
+%and spectral Granger (+ its time-reversed check) between every kept V1 channel and every S1 signal, in the post segment (null_post_ms, one stretch
+%per trial), each pair vs its own stim-free null, corrected over pairs with clusters (the lag only described), chan x
+%chan per band. Needs do_s1 = 1 and do_null = 1 (the whole trial loaded)
+do_coh = 1;
+    % 0 = no
+    % 1 = yes
+coh_bands = [8 20; 25 45]; %Hz, one row per band
+coh_ntop = 4; %TEMPORARY test only: the top this many kept channels of each shank (every V1 shank, the picked S1 shanks); [] = all
+coh_s1_mode = "channel"; %how S1 goes in (the TEMPORARY test section right before it compares the three):
+    % "channel" = each channel of the picked shanks on its own
+    % "shank" = the mean LFP of each picked shank
+    % "mean" = one mean LFP over all the picked channels
+gc_bin_ms = 5; %ms, both signals averaged into bins this long for Granger (5 ms -> 200 Hz: frequencies up to 100 Hz)
+gc_order = 26; %how many bins of history the Granger model looks back (26 x 5 ms = 130 ms, about one 8 Hz cycle)
+coh_clust_z = 1.645; %cluster-forming threshold: only pairs with a z above this (time-reversed Granger: or below minus this) can join a cluster
+coh_clust_mode = "depth"; %which pairs are neighbors (can join one cluster), as env_clust_mode:
+    % "depth" = S1 and V1 both: same ProbeMaps row, next shank
+    % "s1shank" = S1: same shank, next row; V1: same row, next shank
+    %(coh_s1_mode "shank": S1 neighbors = the next picked shank either way; "mean": V1 neighbors only)
+
+%%%S1 vs V1 band-power envelope coupling (do S1 and V1 power go up and down together after the stimulus, at any phase?)%%%
+%envelope correlation (plain + orthogonalized) between every kept V1 channel and every S1 channel of the picked shanks,
+%in the post segment (null_post_ms), minus what the stimulus-locked power time course gives on its own (trial-shuffle
+%predictor), each pair vs its own stim-free null, corrected over pairs with clusters. Needs do_s1 = 1 and do_null = 1
+do_env = 1;
+    % 0 = no
+    % 1 = yes
+env_bands = [8 20; 25 45]; %Hz, one row per band
+env_bin_ms = 5; %ms, the envelopes are averaged into bins this long
+env_lag_ms = 100; %ms, the envelope cross-correlation looks this far each way for the lead / lag (descriptive)
+env_edge_ms = 500; %ms, stim-free segments stay this far from the trial ends (filter + Hilbert edges)
+env_clust_z = 1.645; %cluster-forming threshold: only pairs with a z above this can join a cluster
+env_clust_mode = "depth"; %which pairs are neighbors (can join one cluster):
+    % "depth" = S1 and V1 both: same ProbeMaps row, next shank
+    % "s1shank" = S1: same shank, next row; V1: same row, next shank
 
 %%%Statistics (across animals)%%% (section commented out for now)
 min_animals = 3; %fewest animals for a Pre vs Post test
@@ -765,7 +887,10 @@ if do_tc == 1
     tc_hfmask = tc_f >= hf_hz(1) & tc_f <= hf_hz(2) & tc_notline; %the band powers (line noise out)
     tc_lfmask = tc_f >= tc_lf_hz(1) & tc_f <= tc_lf_hz(2) & tc_notline;
     tc_base = tc_starts >= pre_ms(1) & tc_starts + tc_win_ms <= pre_ms(2); %windows that lie fully inside pre_ms = the baseline in the pictures
-    tc_post = tc_starts >= null_post_ms(1) & tc_starts + tc_win_ms <= null_post_ms(2); %windows fully inside null_post_ms (400-1400 ms, kept per trial for the V1 ranking)
+    tc_post = tc_starts >= null_post_ms(1) & tc_starts + tc_win_ms <= null_post_ms(2); %windows fully inside null_post_ms (kept per trial for the V1 ranking)
+    if any(tc_post) == false
+        error(['null_post_ms (' num2str(null_post_ms) ' ms) has to hold at least one whole tc_win_ms window (' num2str(tc_win_ms) ' ms) inside tc_range_ms'])
+    end
 
     tc_psd = cell(1,nmice); %{animals} [freqs x channels x times] dB, median over trials (the 1/f line is fit on it)
     tc_dlin = cell(1,nmice); %{animals} [freqs x channels x times] added power (linear, trial minus its own pre_ms, median over trials), % of median pre-stim power
@@ -810,7 +935,7 @@ if do_tc == 1
             %over trials, as % of the typical pre-stim power (median over trials, one number per frequency or band)
             trbaseL = median(PtrL(:,:,tc_base),3); % [freqs x trials]
             tc_dlin{m}(:,ch,:) = 100 * median(PtrL - trbaseL, 2) ./ median(trbaseL, 2);
-            tc_trdlin{m}(:,ch,:) = reshape(100 * mean(PtrL(:,:,tc_post) - trbaseL, 3) ./ median(trbaseL, 2), tc_nf, 1, ntr); %each trial, 400-1400 ms
+            tc_trdlin{m}(:,ch,:) = reshape(100 * mean(PtrL(:,:,tc_post) - trbaseL, 3) ./ median(trbaseL, 2), tc_nf, 1, ntr); %each trial, null_post_ms
             for b = 1:2
                 bandL = mean(PtrL(tc_bandmask(:,b),:,:),1); % [1 x trials x times] mean linear power over the band
                 bandbase = median(bandL(:,:,tc_base),3); % [1 x trials]
@@ -1935,7 +2060,7 @@ disp(join(report, newline))
 %     'win_names','filt_hz','line_hz','filt_pad_ms','fa_bin_ms','fa_maxq','fa_kfold','fa_shared_frac', ...
 %     'psd_nw','psd_hz','hf_hz','lf_hz','r2_ok','do_tc','tc_range_ms','tc_win_ms','tc_step_ms','tc_nw','tc_hz','tc_lf_hz', ...
 %     'trial_ms','do_null','null_post_ms','null_excl_ms','null_iter','null_alpha','do_s1','s1_plot_ms', ...
-%     'min_animals','rng_seed'};
+%     's1_shanks_set','min_animals','rng_seed'};
 % settings = struct();
 % for i = 1:numel(setnames)
 %     settings.(setnames{i}) = eval(setnames{i}); %copy the variable of that name
@@ -2033,14 +2158,28 @@ end
 
 %one figure per animal: every kept S1 channel's trial mean around the stimulus, placed like the probe (rows = depth,
 %columns = shanks). Look at which shanks respond like they're in the right spot, then type them in. When every animal
-%is done you get the list to confirm or redo. Rerun this section alone to pick again (it only needs the S1 loading)
+%is done you get the list to confirm or redo. Animals set in s1_shanks_set skip this. Rerun this section alone to pick
+%again (it only needs the S1 loading)
 if do_s1 == 1
     s1_plotidx = find(t_lfp >= s1_plot_ms(1) & t_lfp <= s1_plot_ms(2)); %samples of the plotted stretch
     s1_shanks = cell(1,nmice); %{animals} [1 x shanks] the chosen shanks (ProbeMaps columns)
     s1_use = cell(1,nmice); %{animals} [channels x 1] logical, chanlist_s1 channels on the chosen shanks
     s1figs = gobjects(1,nmice); %one figure per animal
-    redo = 1:nmice; %animals to (re)pick
+
+    %animals set by hand take their shanks now, the rest get picked by eye
+    redo = []; %animals to (re)pick
+    for m = 1:nmice
+        if numel(s1_shanks_set) >= m && isempty(s1_shanks_set{m}) == false
+            s1_shanks{m} = intersect(s1_shanks_set{m}(:)', unique(chshank_s1{m})'); %only shanks that have kept channels
+            s1_use{m} = ismember(chshank_s1{m}, s1_shanks{m});
+        else
+            redo(end+1) = m; %#ok<SAGROW>
+        end
+    end
     ishsokay = 0;
+    if isempty(redo)
+        ishsokay = 1; %nothing to pick = nothing to confirm
+    end
     while ishsokay == 0
         for m = redo
             if ntrials(m) == 0
@@ -2472,7 +2611,7 @@ end
 
 %% Data Analysis: V1 trial ranking + S1 vs V1 rank correlations
 
-%rank the V1 trials (every kept V1 channel): each trial's 400-1400 ms % change per frequency (tc_trdlin, the time
+%rank the V1 trials (every kept V1 channel): each trial's null_post_ms % change per frequency (tc_trdlin, the time
 %course's added power averaged over the null_post_ms windows), median over channels, summed over the frequencies of
 %each v1rk_bands range; the 4th ranking adds the v1rk_sum ranges together. Then every S1 ranking (3) against every V1
 %ranking (4) within each animal, on trial ranks only (Spearman: the trial numbers are just labels). Across animals:
@@ -2590,7 +2729,7 @@ if do_s1 == 1
             'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
         tl = tiledlayout(pan, nV, 3, 'TileSpacing','compact', 'Padding','compact');
         title(tl, char(mice(m) + " V1 (" + numel(chanlist{m}) + " channels), " + ntr + ...
-            " trials: rankings by the 400-1400 ms % change, summed over each range"), 'Interpreter','none')
+            " trials: rankings by the " + null_post_ms(1) + "-" + null_post_ms(2) + " ms % change, summed over each range"), 'Interpreter','none')
 
         %column 1: the rank bars
         ax = nexttile(tl, 1, [nV 1]);
@@ -2869,7 +3008,7 @@ end
 %% Data Analysis: S1 vs V1 per-frequency trial correlation (% change spectra)
 
 %for each frequency: do trials with a bigger S1 % change also have a bigger V1 % change? Both areas the same measure,
-%each trial's 400-1400 ms % change per frequency (the time course added power: mean over the tc_post windows minus the
+%each trial's null_post_ms % change per frequency (the time course added power: mean over the tc_post windows minus the
 %median of its own tc_base windows, as % of the median baseline over trials), median over the area's channels (S1: the
 %picked shanks; V1: v1rk_spec from the V1 ranking section). Spearman across the trials of each animal = one rho per
 %frequency; across animals mean Fisher z.
@@ -3085,7 +3224,7 @@ if do_s1 == 1
     else
         sptest = "no stim-free null (do_null = 0): descriptive only, S1 and V1 also co-vary without a stimulus";
     end
-    title(["S1 vs V1 per frequency: 400-1400 ms % change of each trial, " + max(sp_n) + " animals, mean via Fisher z", ...
+    title(["S1 vs V1 per frequency: " + null_post_ms(1) + "-" + null_post_ms(2) + " ms % change of each trial, " + max(sp_n) + " animals, mean via Fisher z", ...
         sptest], 'FontSize',9)
     drawnow
 
@@ -3144,7 +3283,7 @@ if do_s1 == 1
 
     %the per-frequency part of the report
     report_sp = strings(0,1);
-    report_sp(end+1) = "S1 vs V1 per-frequency trial correlation (400-1400 ms % change, Spearman, mean via Fisher z):";
+    report_sp(end+1) = "S1 vs V1 per-frequency trial correlation (" + null_post_ms(1) + "-" + null_post_ms(2) + " ms % change, Spearman, mean via Fisher z):";
     % if any(sigf) (the t-test vs 0 is replaced by the stim-free null)
     %     report_sp(end+1) = "   Holm p < 0.05 at " + strjoin(compose("%.1f Hz (rho %.2f)", [tc_f(sigf) sp_meanrho(sigf)]), ", ");
     % else
@@ -3320,6 +3459,1304 @@ for m = stkuse
 end
 report_stk = [report_stk(:); "   " + stk_notes(:)]; %(:) = both columns, (end+1) grows them into rows
 disp(join(report_stk, newline))
+
+
+
+%Now beginning the S1 vs V1 coherence + Granger part
+
+
+%% TEMPORARY: S1 as channels, shank means or one mean? (coherence with V1, no null)
+
+%which way should S1 go into the coherence section (coh_s1_mode)? Averaging S1 channels before the coherence can cancel
+%them out (channels at different depths can swing in opposite directions: sink vs source), so here the post-stim
+%coherence, only on the top coh_ntop kept channels of each shank (Setup; V1: every shank, S1: the picked shanks), with
+%S1 taken three ways (the shank means and the one mean are of those top channels too):
+%  a) each picked-shank channel on its own: median over all V1 x S1 channel pairs (black, grey band = 25-75%), and per
+%     shank the median over the pairs of that shank's channels (dashed, the shank's colour)
+%  b) each picked shank's mean LFP: median over the V1 channels (solid, the shank's colour)
+%  c) one mean LFP over all picked channels: median over the V1 channels (thick grey)
+%below those, one heatmap per ct_bands band: every S1 channel x V1 channel pair, averaged over the band's frequencies.
+%Row 2 = coherence (zero-lag coupling included), row 3 = |imaginary coherency| (zero-lag coupling left out); each row
+%one color scale over its bands. High in both = coupling with a time lag; high coherence but low |imag| = mostly
+%zero-lag (shared reference / signal, or a very short delay).
+%if b sits well under its dashed line (or c under a), the average cancels: keep coh_s1_mode = "channel". Real trials
+%only, no null, so it's quick. Needs the S1 loading and shank pick sections
+
+%settings for this section only
+ct_post_ms = [400 1400]; %ms, the stretch compared (ct_win_ms windows every ct_step_ms inside it, pooled)
+ct_win_ms = 500; %ms, window length
+ct_step_ms = 100; %ms, step between windows
+ct_nw = 2; %multitaper time-halfbandwidth (smooths over +/- ct_nw/window length, 4 Hz for 500 ms)
+ct_hz = [5 80]; %Hz, frequencies kept
+ct_bands = [8 20; 25 45]; %Hz, band means for the report
+
+if exist('s1_use','var') == false || exist('lfp_s1','var') == false
+    error('The coherence test needs lfp_s1 and s1_use: run the S1 loading and shank pick sections first')
+end
+disp('Coherence test: S1 as channels, shank means or one mean')
+tic
+
+%the tapers, frequencies and windows (made once)
+ct_tapers = dpss(ct_win_ms, ct_nw, 2*ct_nw - 1); % [window samples x tapers]
+ct_ntap = size(ct_tapers,2);
+ct_nfft = 2^nextpow2(ct_win_ms);
+ct_fall = (0:ct_nfft/2)' * fs/ct_nfft; %Hz
+ct_fkeep = ct_fall >= ct_hz(1) & ct_fall <= ct_hz(2);
+ct_f = ct_fall(ct_fkeep); % [freqs x 1] Hz
+ct_nf = numel(ct_f);
+ct_starts = ct_post_ms(1) : ct_step_ms : ct_post_ms(2) - ct_win_ms; %ms
+ct_nwin = numel(ct_starts);
+ctsamp = find(t_lfp >= ct_post_ms(1) & t_lfp < ct_post_ms(2)); %samples of the stretch within t_lfp
+ctidx = zeros(ct_win_ms, ct_nwin); % [window samples x windows] each window's samples within the stretch
+for iw = 1:ct_nwin
+    ctidx(:,iw) = find(t_lfp(ctsamp) >= ct_starts(iw) & t_lfp(ctsamp) < ct_starts(iw) + ct_win_ms);
+end
+
+%each animal: the S1 signals all three ways + every V1 channel, then every S1 x V1 coherence
+ct_shanks = cell(1,nmice); %{animals} [1 x shanks] the picked shanks
+ct_nsc = zeros(nmice,1); %S1 channels per animal
+ct_v1ch = cell(1,nmice); %{animals} [channels x 1] V1 channels used (columns of lfp_raw), the top coh_ntop of each shank
+ct_s1ch = cell(1,nmice); %{animals} [channels x 1] S1 channels used (columns of lfp_s1), the top coh_ntop of each picked shank
+ct_coh = cell(1,nmice); %{animals} [freqs x S1 signals x V1 channels] coherence; S1 signals = channels, shank means, the one mean
+ct_icoh = cell(1,nmice); %{animals} the same, |imaginary coherency|
+ctuse = []; %animals with a panel
+for m = 1:nmice
+    if ntrials(m) == 0 || any(s1_use{m}) == false || size(lfp_s1{m},1) ~= ntrials(m)
+        continue
+    end
+    ntr = ntrials(m);
+
+    %only the top coh_ntop kept channels of each shank, both probes (V1: every shank; S1: the picked shanks), shank by
+    %shank, top to bottom
+    sel = cell(1,2); %{V1, S1} [channels x 1] indices into chanlist / chanlist_s1 (= columns of lfp_raw / lfp_s1)
+    for pb = 1:2
+        if pb == 1
+            cand = (1:numel(chanlist{m}))'; %every kept V1 channel
+            rows = chrow{m};
+            shk = chshank{m};
+        else
+            cand = find(s1_use{m}); %the S1 channels on the picked shanks
+            rows = chrow_s1{m};
+            shk = chshank_s1{m};
+        end
+        for sh = unique(shk(cand))'
+            onsh = cand(shk(cand) == sh);
+            [~,o] = sort(rows(onsh));
+            onsh = onsh(o); %top to bottom
+            if isempty(coh_ntop) == false
+                onsh = onsh(1:min(coh_ntop, numel(onsh))); %the top coh_ntop only
+            end
+            sel{pb} = [sel{pb}; onsh];
+        end
+    end
+    ct_v1ch{m} = sel{1};
+    ct_s1ch{m} = sel{2};
+    s1ch = ct_s1ch{m}; %columns of lfp_s1 used
+    ct_shanks{m} = unique(chshank_s1{m}(s1ch))';
+    nsc = numel(s1ch);
+    nsh = numel(ct_shanks{m});
+    ct_nsc(m) = nsc;
+    nv = numel(ct_v1ch{m});
+
+    %the S1 signals (channels, then each shank's mean, then the one mean) and the V1 channels, the stretch only
+    Xall = zeros(ntr, numel(ctsamp), nsc + nsh + 1 + nv, 'single'); % [trials x stretch samples x signals] uV
+    Xall(:,:,1:nsc) = lfp_s1{m}(:,ctsamp,s1ch);
+    for i = 1:nsh
+        Xall(:,:,nsc+i) = mean(lfp_s1{m}(:,ctsamp,s1ch(chshank_s1{m}(s1ch) == ct_shanks{m}(i))),3); %that shank's mean LFP
+    end
+    Xall(:,:,nsc+nsh+1) = mean(lfp_s1{m}(:,ctsamp,s1ch),3); %the one mean
+    Xall(:,:,nsc+nsh+2:end) = lfp_raw{m}(:,ctsamp,ct_v1ch{m});
+    nsig = size(Xall,3);
+    ns = nsc + nsh + 1; %S1 signals
+
+    %taper FFTs of every trial in every window, all signals at once: rows = trial, taper and window
+    Fall = complex(zeros(ntr*ct_ntap*ct_nwin, ct_nf, nsig, 'single')); % [(trials*tapers*windows) x freqs x signals]
+    row = 0;
+    for iw = 1:ct_nwin
+        Y0 = double(permute(Xall(:,ctidx(:,iw),:), [2 1 3])); % [window samples x trials x signals]
+        Y0 = Y0 - mean(Y0,1); %each trial's own mean out
+        for j = 1:ct_ntap
+            Y = fft(Y0 .* ct_tapers(:,j), ct_nfft);
+            Fall(row+(1:ntr),:,:) = permute(Y(ct_fkeep,:,:), [2 1 3]);
+            row = row + ntr;
+        end
+    end
+    clear Xall Y0 Y
+
+    %pooled over trials, tapers and windows: each signal's power, then every S1 x V1 cross-spectrum, frequency by frequency
+    Pall = reshape(sum(abs(double(Fall)).^2,1), ct_nf, nsig); % [freqs x signals]
+    ct_coh{m} = zeros(ct_nf, ns, nv);
+    ct_icoh{m} = zeros(ct_nf, ns, nv);
+    for fi = 1:ct_nf
+        Fs = double(reshape(Fall(:,fi,1:ns), [], ns)); % [rows x S1 signals]
+        Fv = double(reshape(Fall(:,fi,ns+1:end), [], nv)); % [rows x V1 channels]
+        Sxy = Fs.' * conj(Fv); % [S1 signals x V1 channels] S1 x conj(V1), summed over the rows
+        AB = Pall(fi,1:ns)' * Pall(fi,ns+1:end); %the two powers multiplied, every pair
+        ct_coh{m}(fi,:,:) = reshape(abs(Sxy).^2 ./ AB, 1, ns, nv);
+        ct_icoh{m}(fi,:,:) = reshape(abs(imag(Sxy)) ./ sqrt(AB), 1, ns, nv);
+    end
+    clear Fall Fs Fv
+    ctuse(end+1) = m; %#ok<SAGROW>
+end
+elapsed_time = toc;
+fprintf('coherence test execution time: %.2f seconds\n', elapsed_time);
+
+%one panel per animal (slider, or the left / right arrow keys): coherence and |imaginary coherency|, the three ways
+ctfig = figure('WindowKeyPressFcn',@animalslider_keypress);
+set(ctfig, 'Position', get(0, 'Screensize'));
+ctnames = ["coherence","|imaginary coherency|"];
+ctnb = size(ct_bands,1);
+ctncol = max(2, ctnb); %top row: the two spectra; rows 2 and 3: one heatmap per band (coherence, |imag|)
+report_cohtest = strings(0,1);
+report_cohtest(end+1) = "Coherence test, " + ct_post_ms(1) + "-" + ct_post_ms(2) + " ms, S1 channels (median) | each shank's mean | one mean (band means, median over pairs):";
+for a = 1:numel(ctuse)
+    m = ctuse(a);
+    nsc = ct_nsc(m);
+    nsh = numel(ct_shanks{m});
+    nv = numel(ct_v1ch{m});
+    s1ch = ct_s1ch{m};
+    shcols = lines(nsh); %one colour per shank
+    pan = uipanel(ctfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+        'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
+    for k = 1:2
+        if k == 1
+            C = ct_coh{m};
+        else
+            C = ct_icoh{m};
+        end
+        chpairs = reshape(C(:,1:nsc,:), ct_nf, []); % [freqs x (S1 channels*V1 channels)]
+        ax = subplot(3,ctncol,k,'Parent',pan);
+        hold(ax,'on')
+        patch(ax, [ct_f; flipud(ct_f)], [prctile(chpairs,25,2); flipud(prctile(chpairs,75,2))], [0.85 0.85 0.85], ...
+            'EdgeColor','none', 'DisplayName','channels, 25-75%')
+        plot(ax, ct_f, median(chpairs,2), 'k-', 'LineWidth',2, 'DisplayName','channels, median')
+        for i = 1:nsh
+            onsh = chshank_s1{m}(s1ch) == ct_shanks{m}(i); %that shank's channels
+            plot(ax, ct_f, median(reshape(C(:,onsh,:), ct_nf, []),2), '--', 'Color',shcols(i,:), 'LineWidth',1, ...
+                'DisplayName',"shank " + ct_shanks{m}(i) + " channels, median")
+            plot(ax, ct_f, median(reshape(C(:,nsc+i,:), ct_nf, nv),2), '-', 'Color',shcols(i,:), 'LineWidth',1.5, ...
+                'DisplayName',"shank " + ct_shanks{m}(i) + " mean LFP")
+        end
+        plot(ax, ct_f, median(reshape(C(:,nsc+nsh+1,:), ct_nf, nv),2), '-', 'Color',[0.5 0.5 0.5], 'LineWidth',3, ...
+            'DisplayName','one mean LFP')
+        xline(ax, ct_bands(:), ':', 'HandleVisibility','off') %the band edges
+        hold(ax,'off')
+        xlim(ax, ct_hz)
+        xlabel(ax, 'Hz')
+        ylabel(ax, ctnames(k) + ", S1 x V1")
+        legend(ax, 'Location','northeast', 'FontSize',7)
+        title(ax, {char(mice(m) + ": " + ctnames(k) + ", " + ct_post_ms(1) + "-" + ct_post_ms(2) + " ms, " + ntrials(m) + " trials"), ...
+            char(nsc + " S1 channels on shanks " + join(string(ct_shanks{m}),", ") + " x " + nv + " V1 channels")}, ...
+            'Interpreter','none', 'FontSize',9)
+
+        %the band means of each way, for the report
+        for b = 1:size(ct_bands,1)
+            inb = ct_f >= ct_bands(b,1) & ct_f <= ct_bands(b,2);
+            bm = reshape(mean(C(inb,:,:),1), [], nv); % [S1 signals x V1 channels]
+            report_cohtest(end+1) = "   " + mice(m) + " " + ctnames(k) + " " + ct_bands(b,1) + "-" + ct_bands(b,2) + " Hz: " + ...
+                compose("%.3f", median(bm(1:nsc,:),'all')) + " | " + ...
+                strjoin(compose("%.3f", median(bm(nsc+(1:nsh),:),2)), ", ") + " | " + compose("%.3f", median(bm(nsc+nsh+1,:))); %#ok<SAGROW>
+        end
+    end
+
+    %rows 2 and 3: every S1 channel x V1 channel pair, averaged over each band's frequencies, one heatmap per band.
+    %Row 2 = coherence (zero-lag coupling included), row 3 = |imaginary coherency| (zero-lag coupling left out). Each
+    %row has its own color scale, shared by its bands (coherence is squared, |imag| is not, so the numbers differ)
+    s1lab = "ch" + chanlist_s1{m}(s1ch) + " s" + chshank_s1{m}(s1ch); %S1 channels, shank by shank, top to bottom
+    v1lab = "ch" + chanlist{m}(ct_v1ch{m}) + " s" + chshank{m}(ct_v1ch{m}); %V1 channels, the same
+    %where one shank ends and the next begins (black lines on the heatmaps, so each shank's depth run is easy to see)
+    s1brk = find(diff(chshank_s1{m}(s1ch)) ~= 0) + 0.5; %between S1 rows
+    v1brk = find(diff(chshank{m}(ct_v1ch{m})) ~= 0) + 0.5; %between V1 columns
+    for k = 1:2
+        if k == 1
+            C = ct_coh{m};
+            hmname = "coherence";
+        else
+            C = ct_icoh{m};
+            hmname = "|imaginary coherency| (zero-lag left out)";
+        end
+        bandcoh = zeros(nsc, nv, ctnb); % [S1 channels x V1 channels x bands]
+        for b = 1:ctnb
+            inb = ct_f >= ct_bands(b,1) & ct_f <= ct_bands(b,2);
+            bandcoh(:,:,b) = reshape(mean(C(inb,1:nsc,:),1), nsc, nv);
+        end
+        cmax = max(bandcoh,[],'all');
+        for b = 1:ctnb
+            ax = subplot(3,ctncol,k*ctncol+b,'Parent',pan);
+            imagesc(ax, bandcoh(:,:,b))
+            if isempty(s1brk) == false
+                yline(ax, s1brk, 'k-', 'LineWidth',1.5) %shank borders
+            end
+            if isempty(v1brk) == false
+                xline(ax, v1brk, 'k-', 'LineWidth',1.5)
+            end
+            if cmax > 0
+                clim(ax, [0 cmax]) %the same scale on every band of this row
+            end
+            colorbar(ax)
+            yticks(ax, 1:nsc)
+            yticklabels(ax, s1lab)
+            xticks(ax, 1:nv)
+            xticklabels(ax, v1lab)
+            xtickangle(ax, 90)
+            ax.FontSize = 7;
+            ylabel(ax, 'S1 channel (shank by shank, top to bottom)')
+            xlabel(ax, 'V1 channel (shank by shank, top to bottom)')
+            title(ax, ct_bands(b,1) + "-" + ct_bands(b,2) + " Hz " + hmname + ", mean over the band, " + ct_post_ms(1) + "-" + ...
+                ct_post_ms(2) + " ms", 'FontSize',9)
+        end
+    end
+end
+
+%the slider (finds the panels by their Tag, so it still works in the saved figure)
+npan = numel(ctuse);
+if npan > 1
+    uicontrol(ctfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+        'String','animal:', 'HorizontalAlignment','right')
+    uicontrol(ctfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+        'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
+        'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
+        num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
+end
+drawnow
+disp(join(report_cohtest, newline))
+
+
+%% Data Analysis: S1 vs V1 coherence, phase lag and Granger (post vs each pair's own stim-free null)
+
+%do S1 and V1 oscillate together after the whisker stimulus, and which way does it go? Every kept V1 channel x every S1
+%signal (coh_s1_mode: the picked-shank channels, each picked shank's mean LFP, or one mean), on the LFP as stored (no
+%ERP taken out: V1 has no whisker ERP), in the post segment (null_post_ms: one stretch per trial, each trial's own mean
+%out), pooled over trials and tapers, only at the coh_bands frequencies. Multitaper with the time course's smoothing
+%(tc_nw over tc_win_ms, +/- 4 Hz), so the number of tapers follows the segment length (2 x coh_nw - 1, rounded down:
+%7 for 1000 ms, 3 for 600 ms; 3 in the 500 ms time course windows):
+%  1) coherence = |Sxy|^2 / (Sxx Syy), and |imaginary coherency| = |Im Sxy| / sqrt(Sxx Syy): only the part of the
+%     coupling with a time lag, so a zero-lag signal both probes share (a common reference) can't make it
+%  2) phase lag per band (ms): how fast the S1 vs V1 phase grows with frequency, from the coherency C of neighbouring
+%     frequencies, 1000*angle(sum C(f+df) conj(C(f))) / (2 pi df). + = S1 leads V1 (high-coherence frequencies count
+%     most). Descriptive, not tested: with no coherence (the stim-free draws) the phase is random, so its null says little
+%  3) spectral Granger (Geweke), S1 -> V1 and V1 -> S1: does one probe's past help predict the other's next bins
+%     beyond its own past? Both signals averaged into gc_bin_ms bins, a VAR model of order gc_order from the trial-pooled
+%     (cross-)covariances (Whittle's recursion, as in NNx_StochRes_MUA_singleanimal.m)
+%  4) time-reversed Granger: net Granger (S1 -> V1 minus V1 -> S1) minus the net Granger of the same data played
+%     backwards (Haufe et al. 2013,
+%     Winkler et al. 2016). A zero-lag signal both probes pick up (a common reference, volume conduction) gives the same
+%     Granger both ways in time, so it cancels; a real lagged flow flips direction when time is reversed, so it doubles
+%each one = the band mean of the post value, per pair. The test, per pair: is it above what the same pair shows with no
+%stimulus? The same steps on fake trials from the stim-free parts of the same trials (outside null_excl_ms): each trial
+%one random stim-free segment per draw (the same for S1, V1 and every pair of the animal), null_iter draws. The real
+%post value as a robust z vs the pair's own draws (median, 1.4826 x MAD). Corrected over the animal's pairs with
+%clusters (as the envelope coupling): neighboring pairs (coh_clust_mode) with z > coh_clust_z form a cluster, its mass
+%= the sum of their z; a cluster counts if its mass beats the largest cluster mass of 1 - null_alpha of the draws.
+%Coherence, |imag| and each Granger direction one-sided (above); the time-reversed Granger two-sided
+%(clusters above and below kept apart, |mass| vs each draw's largest |mass|). The tapers, segments and fake onsets are
+%made here (no time course or null section needed).
+%Speed: every per-trial, per-segment quantity is worked out once, and each draw just sums other entries of it (a sparse
+%matrix). Memory: the S1 signals' FFTs are kept for the animal (for a 1000 ms segment ~17 MB per S1 signal at 100
+%trials, ~0.5 GB for 32; about half for 600 ms), and every pair's draws as band means (~50 KB per pair at 1000 draws,
+%~0.1 GB for 2000 pairs)
+if do_coh == 1
+    if do_s1 ~= 1 || exist('s1_use','var') == false || exist('lfp_s1','var') == false
+        error('The coherence needs lfp_s1 and s1_use: run the S1 loading and shank pick sections (do_s1 = 1) first')
+    end
+    if do_null ~= 1
+        error('The coherence test needs the whole trial loaded (for the stim-free draws): set do_null = 1 in Setup and load again')
+    end
+    if any(coh_clust_mode == ["depth","s1shank"]) == false
+        error('coh_clust_mode has to be "depth" or "s1shank"')
+    end
+    seglen = null_post_ms(2) - null_post_ms(1); %ms (= samples at 1 kHz), the post segment
+    if gc_order*gc_bin_ms >= seglen/2
+        error(['gc_order x gc_bin_ms (' num2str(gc_order*gc_bin_ms) ' ms) has to be well under half the segment (' num2str(seglen) ' ms)'])
+    end
+    if max(coh_bands(:)) >= 1000/gc_bin_ms/2
+        error('coh_bands have to stay under the Granger Nyquist frequency (1000/gc_bin_ms/2)')
+    end
+    disp('Coherence: S1 vs V1 coherence, phase lag and Granger, every channel pair (this takes a while)')
+    tic
+    niter = null_iter;
+    npg = 1 + niter; %pages: the real post, then each draw's fake post
+
+    %the tapers (the time course's +/- Hz smoothing over the whole segment) and the frequencies kept (only those inside coh_bands)
+    coh_nw = tc_nw*seglen/tc_win_ms; %time-halfbandwidth (4 for 1000 ms, 2.4 for 600 ms): the same +/- 4 Hz as the time course
+    coh_tapers = dpss(seglen, coh_nw, floor(2*coh_nw) - 1); % [segment samples x tapers]
+    % coh_tapers = dpss(tc_win_ms, tc_nw, 2*tc_nw - 1); %(500 ms windows pooled: replaced by one 1000 ms segment per trial, a longer stretch for each Granger fit)
+    coh_ntap = size(coh_tapers,2);
+    coh_nfft = 2^nextpow2(seglen);
+    coh_fall = (0:coh_nfft/2)' * fs/coh_nfft; %Hz
+    ncb = size(coh_bands,1);
+    coh_fkeep = false(size(coh_fall));
+    for b = 1:ncb
+        coh_fkeep = coh_fkeep | (coh_fall >= coh_bands(b,1) & coh_fall <= coh_bands(b,2));
+    end
+    coh_f = coh_fall(coh_fkeep); % [freqs x 1] Hz
+    coh_nf = numel(coh_f);
+
+    %the segments: 1 = the real post, then the stim-free ones (starts on a tc_step_ms grid, fully outside null_excl_ms)
+    cstretch = [t_lfp(1) null_excl_ms(1); null_excl_ms(2) t_lfp(end)+1]; %ms, the two stim-free parts
+    cwst = []; %stim-free segment starts, ms
+    for b = 1:2
+        cwst = [cwst, cstretch(b,1) : tc_step_ms : cstretch(b,2) - seglen]; %#ok<AGROW>
+    end
+    coh_t0s = cwst - null_post_ms(1); %ms, the fake onsets (their post segment starts null_post_ms(1) after them)
+    coh_nt0 = numel(coh_t0s);
+    if coh_nt0 == 0
+        error('No stim-free segment fits: shorten null_post_ms or narrow null_excl_ms')
+    end
+    cst = [null_post_ms(1) cwst]; %ms, segment starts
+    nseg = numel(cst);
+    cidx = zeros(seglen, nseg); % [segment samples x segments] samples within t_lfp
+    for iw = 1:nseg
+        cidx(:,iw) = find(t_lfp >= cst(iw) & t_lfp < cst(iw) + seglen);
+    end
+
+    %(500 ms windows pooled, replaced by the one segment above:)
+    % %the real post windows: the time course grid's windows fully inside null_post_ms
+    % cpst = tc_range_ms(1) : tc_step_ms : tc_range_ms(2) - tc_win_ms; %ms, window starts
+    % cpst = cpst(cpst >= null_post_ms(1) & cpst + tc_win_ms <= null_post_ms(2));
+    % npost = numel(cpst);
+    % %the stim-free windows (same grid as the power null), and the fake onsets whose post windows all fit in them
+    % cwst = []; %window starts, ms
+    % for b = 1:2
+    %     cwst = [cwst, cstretch(b,1) : tc_step_ms : cstretch(b,2) - tc_win_ms]; %#ok<AGROW>
+    % end
+    % ct0all = unique(cwst - cpst(1)); %candidate fake onsets
+    % ct0ok = false(size(ct0all));
+    % for v = 1:numel(ct0all)
+    %     ct0ok(v) = all(ismember(cpst + ct0all(v), cwst)); %all its post windows stim-free
+    % end
+    % coh_t0s = ct0all(ct0ok); %ms, the usable fake onsets
+    % coh_nt0 = numel(coh_t0s);
+    % cpidx = zeros(coh_nt0, npost); %which of the cwst windows are each fake onset's post windows
+    % for v = 1:coh_nt0
+    %     [~,cpidx(v,:)] = ismember(cpst + coh_t0s(v), cwst);
+    % end
+    % %every window needed once (real post + stim-free), and where the real post windows sit in it
+    % cst = unique([cpst cwst]); %ms, window starts
+    % ncw = numel(cst);
+    % cidx = zeros(tc_win_ms, ncw); % [window samples x windows] samples within t_lfp
+    % for iw = 1:ncw
+    %     cidx(:,iw) = find(t_lfp >= cst(iw) & t_lfp < cst(iw) + tc_win_ms);
+    % end
+    % [~,cpost] = ismember(cpst, cst);
+
+    %the bands, and the measures (the phase lag is the last row of the figure, not tested)
+    coh_fb = false(coh_nf, ncb); % [coh_f x bands]
+    for b = 1:ncb
+        coh_fb(:,b) = coh_f >= coh_bands(b,1) & coh_f <= coh_bands(b,2);
+    end
+    coh_bandnames = coh_bands(:,1)' + "-" + coh_bands(:,2)' + " Hz";
+    dfreq = fs/coh_nfft; %Hz between neighbouring coh_f
+    coh_names = ["coherence","|imaginary coherency|","Granger S1 -> V1","Granger V1 -> S1","Granger net minus time-reversed net"];
+    ncm = numel(coh_names);
+    coh_hmnames = [coh_names "phase lag (ms, + = S1 leads)"];
+    coh_side = [1 1 1 1 2]; %the tested measures (coh_names): 1 = one-sided (above the null), 2 = two-sided
+    nhm = numel(coh_hmnames);
+
+    %Granger: bins, zero padding (so the lags -p..p don't wrap around), the frequency grid (= coh_f) and the 2 x 2 inverse
+    gbin = gc_bin_ms*fs/1000; %samples per Granger bin
+    ngb = floor(seglen/gbin); %bins per segment (a leftover part bin at the end is dropped)
+    fs_gc = 1000/gc_bin_ms; %Hz
+    gc_nfft = 2^nextpow2(ngb + gc_order);
+    gc_lagrows = [gc_nfft-gc_order+1:gc_nfft, 1:gc_order+1]; %ifft rows of the lags -p..p
+    gc_E = exp(-1i*2*pi*coh_f*(1:gc_order)/fs_gc); % [coh_f x lags] e^{-i 2 pi f k / fs}, for A(f) = I - sum_k A_k e^{-i 2 pi f k / fs}
+    inv2 = @(M) cat(1, cat(2, M(2,2,:,:), -M(1,2,:,:)), cat(2, -M(2,1,:,:), M(1,1,:,:))) ./ (M(1,1,:,:).*M(2,2,:,:) - M(1,2,:,:).*M(2,1,:,:)); %inverse of every 2 x 2 page
+
+    coh_s1lab = cell(1,nmice); %{animals} (1 x S1 signals) what each S1 signal is, shank by shank, top to bottom
+    coh_s1sh = cell(1,nmice); %{animals} (1 x S1 signals) shank of each S1 signal (NaN for the one mean), for the neighbors and heatmap borders
+    coh_s1row = cell(1,nmice); %{animals} (1 x S1 signals) ProbeMaps row of each S1 channel (1 for shank means and the one mean)
+    coh_pair = cell(1,nmice); %{animals} [V1 ch (chanlist order) x S1 signals (coh_s1lab order) x bands x 5 measures] single, real post
+    coh_lagpair = cell(1,nmice); %{animals} [V1 ch x S1 signals x bands] ms, real post (descriptive)
+    coh_pairz = cell(1,nmice); %{animals} [V1 ch x S1 signals x bands x 5 (coh_names)] real post as a robust z vs the pair's own null
+    coh_pairp = cell(1,nmice); %{animals} the same shape, uncorrected p (one- or two-sided as coh_side)
+    coh_pairnmid = cell(1,nmice); %{animals} the same shape, each pair's null median
+    coh_clid = cell(1,nmice); %{animals} the same shape, cluster number of each pair (0 = in no cluster)
+    coh_clsig = cell(1,nmice); %{animals} the same shape, logical: in a significant cluster
+    coh_clmass = cell(1,nmice); %{animals}{bands x 5} (1 x clusters) mass of each real cluster (sum of z, negative for time-reversed Granger clusters below)
+    coh_clp = cell(1,nmice); %{animals}{bands x 5} (1 x clusters) p of each real cluster
+    coh_clthr = nan(nmice, ncb, ncm); % [animals x bands x 5] the cluster |mass| threshold
+    % coh_pairsig = cell(1,nmice); %(max statistic over pairs, replaced by the clusters) logical: beyond the null, corrected over the animal's pairs
+    % coh_pairthr = nan(nmice, ncb, nhm); %(replaced by coh_clthr) [animals x bands x measures] the corrected z threshold
+    rng(rng_seed) %the same null on a re-run
+    for m = 1:nmice
+        if ntrials(m) == 0 || any(s1_use{m}) == false || size(lfp_s1{m},1) ~= ntrials(m)
+            continue
+        end
+        ntr = ntrials(m);
+        nv = numel(chanlist{m});
+
+        %the S1 signals (coh_s1_mode), the picked channels put shank by shank, top to bottom (as the TEMPORARY test)
+        s1ch = find(s1_use{m}); %columns of lfp_s1 on the picked shanks
+        [~,o] = sortrows([chshank_s1{m}(s1ch) chrow_s1{m}(s1ch)]);
+        s1ch = s1ch(o);
+        switch coh_s1_mode
+            case "channel"
+                S1 = lfp_s1{m}(:,:,s1ch); % [trials x t_lfp x S1 signals] uV, single
+                coh_s1lab{m} = ("ch" + chanlist_s1{m}(s1ch) + " s" + chshank_s1{m}(s1ch) + " r" + chrow_s1{m}(s1ch))';
+                coh_s1sh{m} = chshank_s1{m}(s1ch)';
+                coh_s1row{m} = chrow_s1{m}(s1ch)';
+            case "shank"
+                shs = unique(chshank_s1{m}(s1ch))';
+                S1 = zeros(ntr, numel(t_lfp), numel(shs), 'single');
+                for i = 1:numel(shs)
+                    S1(:,:,i) = mean(lfp_s1{m}(:,:,s1ch(chshank_s1{m}(s1ch) == shs(i))),3); %that shank's mean LFP
+                end
+                coh_s1lab{m} = "shank " + shs;
+                coh_s1sh{m} = shs;
+                coh_s1row{m} = ones(size(shs)); %one "row": the neighbors are the next picked shank
+            case "mean"
+                S1 = mean(lfp_s1{m}(:,:,s1ch),3);
+                coh_s1lab{m} = "mean of " + numel(s1ch) + " ch";
+                coh_s1sh{m} = NaN;
+                coh_s1row{m} = 1;
+            otherwise
+                error('coh_s1_mode has to be "channel", "shank" or "mean"')
+        end
+        ns = size(S1,3);
+        npair = nv*ns;
+
+        %pooling a per-trial, per-segment quantity Q [rows x trials x segments] into the pages (the real post, then each
+        %draw's fake post). The draws are shared by every pair of the animal: each trial one random stim-free segment per
+        %draw. W adds the right (trial, segment) entries into each page (as the envelope coupling)
+        pick = randi(coh_nt0, ntr, niter); % [trials x draws] each trial's stim-free segment (segment pick+1)
+        wrow = (1:ntr)' + pick*ntr; % [trials x draws] row of (trial, segment) in trial + (segment-1)*trials
+        wcol = repmat(2:npg, ntr, 1);
+        W = sparse([(1:ntr)'; wrow(:)], [ones(ntr,1); wcol(:)], 1, ntr*nseg, npg); % [(trials*segments) x pages]
+        pagesQ = @(Q) reshape(Q, size(Q,1), [])*W; % [rows x trials x segments] -> [rows x pages]
+        %(500 ms windows pooled, replaced by the one segment:)
+        % pick = randi(coh_nt0, ntr, niter); % [trials x draws] each trial's fake onset
+        % wrow = (1:ntr)' + (pick-1)*ntr; % [trials x draws] row of (trial, its fake onset) in trial + (onset-1)*trials
+        % wcol = repmat(1:niter, ntr, 1);
+        % Wd = sparse(wrow(:), wcol(:), 1, ntr*coh_nt0, niter); % [(trials*onsets) x draws]
+        % [~,wpos] = ismember(cwst, cst); %the stim-free windows in the window list
+        % pwin = wpos(cpidx); % [onsets x post windows] each fake onset's post windows in the window list
+        % pons = repmat((1:coh_nt0)', 1, npost);
+        % Mp = sparse(pwin(:), pons(:), 1, ncw, coh_nt0); % [windows x onsets]
+        % pagesQ = @(Q) [sum(Q(:,:,cpost),[2 3]), reshape(reshape(Q,[],ncw)*Mp, size(Q,1), [])*Wd]; % [rows x pages]
+
+        coh_pair{m} = zeros(nv, ns, ncb, ncm, 'single');
+        coh_lagpair{m} = zeros(nv, ns, ncb);
+        pn = zeros(ncb, ncm, niter, npair, 'single'); %every pair's draws: fake post band means (the 5 tested measures)
+        Fs = cell(1,ns); %{S1 signals} taper FFTs, kept for the pairs
+        Gs = cell(1,ns); %{S1 signals} binned FFTs (Granger), kept for the pairs
+        Ps_pg = cell(1,ns); %{S1 signals} pooled power [coh_f x pages]
+        Rs_pg = cell(1,ns); %pooled autocovariance [lags 0..p x pages]
+
+        %every signal in turn, S1 first (kept), then each V1 channel with every S1 signal
+        for sig = 1:ns+nv
+            if sig <= ns
+                X = S1(:,:,sig); % [trials x t_lfp] uV
+            else
+                v = sig - ns;
+                X = lfp_raw{m}(:,:,v);
+                disp(['Coherence: ' char(mice(m)) ', V1 channel ' num2str(v) ' of ' num2str(nv) ' x ' num2str(ns) ' S1 signals'])
+            end
+
+            %taper FFTs (coherence) and binned FFTs (Granger) of every trial in every segment
+            F = complex(zeros(coh_nf, coh_ntap, ntr, nseg, 'single')); % [coh_f x tapers x trials x segments]
+            Gf = complex(zeros(gc_nfft, ntr, nseg, 'single')); % [Granger fft x trials x segments]
+            for iw = 1:nseg
+                Y0 = double(X(:, cidx(:,iw)))'; % [segment samples x trials] uV
+                Y0 = Y0 - mean(Y0,1); %each trial's own mean out
+                for j = 1:coh_ntap
+                    Y = fft(Y0 .* coh_tapers(:,j), coh_nfft);
+                    F(:,j,:,iw) = reshape(Y(coh_fkeep,:), coh_nf, 1, ntr);
+                end
+                Bw = reshape(mean(reshape(Y0(1:ngb*gbin,:), gbin, ngb, ntr),1), ngb, ntr); % [Granger bins x trials]
+                Gf(:,:,iw) = fft(Bw - mean(Bw,1), gc_nfft);
+            end
+
+            %its own power and autocovariance (lags 0..p), pooled into the pages
+            Q = double(reshape(sum(abs(F).^2,2), coh_nf, ntr, nseg));
+            P_pg = pagesQ(Q);
+            R = ifft(abs(Gf).^2, [], 1, 'symmetric'); %E[x(t) x(t-k)] at lag k = row k+1
+            R_pg = pagesQ(double(R(1:gc_order+1,:,:)));
+            if sig <= ns
+                Fs{sig} = F;
+                Gs{sig} = Gf;
+                Ps_pg{sig} = P_pg;
+                Rs_pg{sig} = R_pg;
+                continue
+            end
+
+            %this V1 channel with every S1 signal
+            for i = 1:ns
+                pr = v + (i-1)*nv; %pair number
+
+                %coherence, |imag| and the lag from the cross-spectrum S1 x conj(V1), pooled
+                Q = double(reshape(sum(Fs{i} .* conj(F),2), coh_nf, ntr, nseg));
+                Sxy = pagesQ(Q); % [coh_f x pages]
+                AB = P_pg .* Ps_pg{i};
+                meas = zeros(coh_nf, ncm, npg); % [coh_f x measures x pages]
+                meas(:,1,:) = reshape(abs(Sxy).^2 ./ AB, coh_nf, 1, npg);
+                meas(:,2,:) = reshape(abs(imag(Sxy)) ./ sqrt(AB), coh_nf, 1, npg);
+                %the lag, real post only (descriptive, no draws)
+                Cy = Sxy(:,1) ./ sqrt(AB(:,1)); %coherency
+                for b = 1:ncb
+                    fi = find(coh_fb(:,b));
+                    coh_lagpair{m}(v,i,b) = 1000*angle(sum(Cy(fi(2:end)) .* conj(Cy(fi(1:end-1))))) / (2*pi*dfreq);
+                end
+                % lagpg = zeros(ncb, npg); %(the lag of every draw too, for its test: dropped, the lag is descriptive now)
+                % for b = 1:ncb
+                %     fi = find(coh_fb(:,b));
+                %     lagpg(b,:) = 1000*angle(sum(Cy(fi(2:end),:) .* conj(Cy(fi(1:end-1),:)),1)) / (2*pi*dfreq);
+                % end
+
+                %Granger: the cross-covariance E[v(t) s(t-k)] at lags -p..p, pooled, then the autocovariance sequence
+                %of x = [V1; S1] for every page: G(:,:,k+1,page) = E[x(t) x(t-k)'], k = 0..p
+                R = ifft(Gf .* conj(Gs{i}), [], 1, 'symmetric');
+                Rvs = pagesQ(double(R(gc_lagrows,:,:))); % [lags -p..p x pages]
+                G = zeros(2,2,gc_order+1,npg);
+                G(1,1,:,:) = reshape(R_pg, 1,1,gc_order+1,npg);
+                G(2,2,:,:) = reshape(Rs_pg{i}, 1,1,gc_order+1,npg);
+                G(1,2,:,:) = reshape(Rvs(gc_order+1 + (0:gc_order),:), 1,1,gc_order+1,npg); %E[v(t) s(t-k)]
+                G(2,1,:,:) = reshape(Rvs(gc_order+1 - (0:gc_order),:), 1,1,gc_order+1,npg); %E[s(t) v(t-k)] = E[v(t) s(t+k)]
+                %twice: 1) as recorded, 2) time-reversed. Reversing time just transposes every lag's covariance
+                %(E[x(-t) x(-t+k)'] = G(k)'), so no new FFTs are needed
+                for tdir = 1:2
+                    if tdir == 2
+                        G = permute(G, [2 1 3 4]); %the time-reversed autocovariance sequence
+                    end
+                    %VAR(p) model from G: Whittle's recursion (multivariate Levinson), every page at once
+                    Af = zeros(2,2,gc_order,npg); %forward coefficients A_1..A_p
+                    Ab = zeros(2,2,gc_order,npg); %backward coefficients
+                    Vf = G(:,:,1,:); %forward error covariance
+                    Vb = G(:,:,1,:); %backward error covariance
+                    for o = 1:gc_order
+                        D = G(:,:,o+1,:);
+                        for j = 1:o-1
+                            D = D - pagemtimes(Af(:,:,j,:), G(:,:,o-j+1,:));
+                        end
+                        Am = pagemtimes(D, inv2(Vb));
+                        Bm = pagemtimes(permute(D,[2 1 3 4]), inv2(Vf));
+                        Afo = Af; %last order's coefficients (both updates need the old ones)
+                        Abo = Ab;
+                        for j = 1:o-1
+                            Af(:,:,j,:) = Afo(:,:,j,:) - pagemtimes(Am, Abo(:,:,o-j,:));
+                            Ab(:,:,j,:) = Abo(:,:,j,:) - pagemtimes(Bm, Afo(:,:,o-j,:));
+                        end
+                        Af(:,:,o,:) = Am;
+                        Ab(:,:,o,:) = Bm;
+                        Vf = Vf - pagemtimes(Am, permute(D,[2 1 3 4]));
+                        Vb = Vb - pagemtimes(Bm, D);
+                    end
+                    %spectral Granger (Geweke): transfer function H(f) = inv(I - sum_k A_k e^{-i 2 pi f k / fs}), noise covariance Vf
+                    Asum = pagemtimes(reshape(Af,4,gc_order,npg), gc_E.'); % [4 (a11 a21 a12 a22) x coh_f x pages]
+                    a11 = 1 - Asum(1,:,:);
+                    a21 = -Asum(2,:,:);
+                    a12 = -Asum(3,:,:);
+                    a22 = 1 - Asum(4,:,:);
+                    dt = a11.*a22 - a12.*a21;
+                    H11 = a22./dt;
+                    H12 = -a12./dt;
+                    H21 = -a21./dt;
+                    H22 = a11./dt;
+                    S11 = reshape(Vf(1,1,1,:),1,1,npg); %noise (co)variances
+                    S12 = reshape(Vf(1,2,1,:),1,1,npg);
+                    S22 = reshape(Vf(2,2,1,:),1,1,npg);
+                    Svv = abs(H11).^2.*S11 + 2*real(H11.*conj(H12)).*S12 + abs(H12).^2.*S22; % [1 x coh_f x pages] V1 spectrum
+                    Sss = abs(H21).^2.*S11 + 2*real(H21.*conj(H22)).*S12 + abs(H22).^2.*S22; %S1 spectrum
+                    f12 = real(log(Svv ./ (Svv - (S22 - S12.^2./S11).*abs(H12).^2))); %S1 -> V1 (tiny imaginary rounding dropped)
+                    f21 = real(log(Sss ./ (Sss - (S11 - S12.^2./S22).*abs(H21).^2))); %V1 -> S1
+                    if tdir == 1
+                        meas(:,3,:) = reshape(f12, coh_nf, 1, npg);
+                        meas(:,4,:) = reshape(f21, coh_nf, 1, npg);
+                        gnet = f12 - f21; %net, only needed for the time-reversed measure (not tested on its own)
+                    else
+                        meas(:,5,:) = reshape(gnet - (f12 - f21), coh_nf, 1, npg); %net minus the time-reversed net
+                    end
+                end
+
+                %band means of every page (5 measures): keep the real post, and every draw's fake post
+                bm = zeros(ncb, ncm, npg); % [bands x 5 x pages]
+                for b = 1:ncb
+                    bm(b,:,:) = mean(meas(coh_fb(:,b),:,:),1);
+                end
+                coh_pair{m}(v,i,:,:) = reshape(bm(:,:,1), 1,1,ncb,ncm);
+                pn(:,:,:,pr) = bm(:,:,2:end);
+            end
+        end
+        clear S1 X F Gf Fs Gs Q R Y Y0 G Af Ab Afo Abo
+
+        %neighbors (coh_clust_mode, as the envelope coupling): V1 always same row, next shank; S1 channels the same for
+        %"depth", same shank, next row for "s1shank"; S1 shank means: the next picked shank; the one S1 mean: none (V1
+        %neighbors only). "next" = the next KEPT channel in that row (or on that shank)
+        Anb = cell(1,2); %{V1, S1} [channels x channels] logical
+        for ar = 1:2
+            if ar == 1
+                rw = chrow{m};
+                sh = chshank{m};
+            else
+                rw = coh_s1row{m}';
+                sh = coh_s1sh{m}';
+            end
+            if ar == 1 || coh_clust_mode == "depth" || coh_s1_mode ~= "channel"
+                grp = rw; %same row, next shank
+                ord = sh;
+            else
+                grp = sh; %same shank, next row
+                ord = rw;
+            end
+            Anb{ar} = false(numel(grp));
+            for g = unique(grp)'
+                in = find(grp == g);
+                [~,o] = sort(ord(in));
+                in = in(o);
+                for j = 1:numel(in)-1
+                    Anb{ar}(in(j),in(j+1)) = true;
+                    Anb{ar}(in(j+1),in(j)) = true;
+                end
+            end
+        end
+        %pairs (v + (i-1)*nv) are neighbors if they share the S1 signal and their V1 channels are neighbors, or the other way
+        Ap = (kron(sparse(double(Anb{2})), speye(nv)) + kron(speye(ns), sparse(double(Anb{1})))) > 0; % [pairs x pairs]
+
+        %each pair against its own null as a robust z (median, 1.4826 x MAD of the pair's draws), then clusters in the
+        %real post and in every draw. One-sided (above) for coherence, |imag| and each Granger direction; the time-reversed
+        %Granger two-sided: clusters above and below kept apart, each draw keeps its largest |mass|
+        coh_pairz{m} = nan(nv, ns, ncb, ncm);
+        coh_pairp{m} = nan(nv, ns, ncb, ncm);
+        coh_pairnmid{m} = nan(nv, ns, ncb, ncm);
+        coh_clid{m} = zeros(nv, ns, ncb, ncm);
+        coh_clsig{m} = false(nv, ns, ncb, ncm);
+        coh_clmass{m} = cell(ncb, ncm);
+        coh_clp{m} = cell(ncb, ncm);
+        sides = [1 -1]; %above, then below (two-sided only)
+        for k = 1:ncm
+            for b = 1:ncb
+                nb = double(reshape(pn(b,k,:,:), niter, npair)); % [draws x pairs] each pair's fake post values
+                rb = double(reshape(coh_pair{m}(:,:,b,k), 1, npair)); % [1 x pairs] the real post value
+                mid = median(nb,1);
+                sc = 1.4826*median(abs(nb - mid),1); %robust SD of each pair's null
+                zall = ([rb; nb] - mid) ./ sc; % [pages x pairs] the real post, then each draw, as z
+                coh_pairz{m}(:,:,b,k) = reshape(zall(1,:), nv, ns);
+                coh_pairnmid{m}(:,:,b,k) = reshape(mid, nv, ns);
+                if coh_side(k) == 1
+                    coh_pairp{m}(:,:,b,k) = reshape((1 + sum(nb >= rb,1)) / (niter + 1), nv, ns);
+                else
+                    coh_pairp{m}(:,:,b,k) = reshape((1 + sum(abs(nb - mid) >= abs(rb - mid),1)) / (niter + 1), nv, ns);
+                end
+
+                %clusters: neighboring pairs beyond coh_clust_z (on one side), mass = the sum of their z
+                lab1 = zeros(1, npair); %the real post's cluster number of each pair
+                mass1 = zeros(1,0); %the real post's cluster masses
+                maxmass = zeros(niter,1); %each draw's largest cluster |mass| (0 = no cluster)
+                for pg = 1:npg
+                    mass = zeros(1,0);
+                    for sgn = sides(1:coh_side(k))
+                        in = find(sgn*zall(pg,:) > coh_clust_z);
+                        if isempty(in)
+                            continue
+                        end
+                        lab = conncomp(graph(Ap(in,in))); %cluster number of each pair beyond the threshold
+                        if pg == 1
+                            lab1(in) = lab + numel(mass); %below clusters numbered after the above ones
+                        end
+                        mass = [mass, accumarray(lab', zall(pg,in)')']; %#ok<AGROW>
+                    end
+                    if pg == 1
+                        mass1 = mass;
+                    elseif isempty(mass) == false
+                        maxmass(pg-1) = max(abs(mass));
+                    end
+                end
+                coh_clthr(m,b,k) = prctile(maxmass, 100*(1 - null_alpha));
+                coh_clmass{m}{b,k} = mass1;
+                coh_clp{m}{b,k} = (1 + sum(maxmass >= abs(mass1),1)) / (niter + 1);
+                coh_clid{m}(:,:,b,k) = reshape(lab1, nv, ns);
+                coh_clsig{m}(:,:,b,k) = reshape(ismember(lab1, find(abs(mass1) > coh_clthr(m,b,k))), nv, ns);
+            end
+        end
+        clear pn nb zall
+        %(the max statistic over pairs, replaced by the clusters above: a pair counted if its own z beat the largest
+        %chance z over all the animal's pairs, which misses coupling spread thinly over neighboring channels)
+        % zn = (nb - mid) ./ sc; % [draws x pairs]
+        % zr = (rb - mid) ./ sc;
+        % if coh_side(k) == 1
+        %     coh_pairthr(m,b,k) = prctile(max(zn,[],2), 100*(1 - null_alpha)); %the largest chance z over the pairs
+        %     coh_pairsig{m}(:,:,b,k) = reshape(zr > coh_pairthr(m,b,k), nv, ns);
+        % else
+        %     coh_pairthr(m,b,k) = prctile(max(abs(zn),[],2), 100*(1 - null_alpha));
+        %     coh_pairsig{m}(:,:,b,k) = reshape(abs(zr) > coh_pairthr(m,b,k), nv, ns);
+        % end
+    end
+    cohuse = find(cellfun(@isempty, coh_pairz) == false); %animals with pairs
+    elapsed_time = toc;
+    fprintf('coherence execution time: %.2f seconds\n', elapsed_time);
+end
+
+
+%% Data Visualization: S1 vs V1 coherence, phase lag and Granger
+
+%one figure, one panel per animal (slider, or the left / right arrow keys): every S1 signal (rows) x V1 channel
+%(columns), in the order of the cluster neighbors so each cluster is one patch (as the envelope figure: V1 row by row,
+%shanks within a row; S1 the same for "depth", shank by shank for "s1shank"; shank means by shank), black lines between
+%the rows (or S1 shanks). One row of heatmaps per tested measure (coherence, |imag|, Granger S1 -> V1, V1 -> S1, net
+%minus time-reversed net), one column per coh_bands band. Each heatmap shows the tested value: the pair's post value
+%as a z vs its own stim-free draws (0 = what the pair shows with no stimulus, white), one color scale per row; o = in a
+%significant cluster (one-sided rows: above; the time-reversed Granger row: either way). Last row: the phase lag (ms, + = S1
+%leads), only for the pairs in a significant coherence cluster (descriptive, not tested). Only needs the section above
+if do_coh == 1
+    bwr = [linspace(0,1,128)' linspace(0,1,128)' ones(128,1); ones(128,1) linspace(1,0,128)' linspace(1,0,128)'];
+
+    %--- each animal's pairs ---
+    cohpfig = figure('WindowKeyPressFcn',@animalslider_keypress); %left / right arrow keys step the slider
+    set(cohpfig, 'Position', get(0, 'Screensize'));
+    for a = 1:numel(cohuse)
+        m = cohuse(a);
+        nv = numel(chanlist{m});
+        ns = numel(coh_s1lab{m});
+
+        %the order of the neighbors, and where one row (or S1 shank) ends and the next begins
+        [~,ordv] = sortrows([chrow{m} chshank{m}]); %V1 row by row, shanks within a row
+        v1brk = find(diff(chrow{m}(ordv)) ~= 0) + 0.5;
+        if coh_clust_mode == "depth" || coh_s1_mode ~= "channel"
+            [~,ords] = sortrows([coh_s1row{m}' coh_s1sh{m}']); %S1 row by row too (shank means: shank by shank)
+            s1brk = find(diff(coh_s1row{m}(ords)) ~= 0) + 0.5;
+        else
+            ords = (1:ns)'; %S1 shank by shank, top to bottom (as stored)
+            s1brk = find(diff(coh_s1sh{m}) ~= 0) + 0.5;
+        end
+        % ord = chorder{m}; %(V1 shank by shank, top to bottom: replaced by the neighbor order, so clusters are patches)
+        % s1brk = find(diff(coh_s1sh{m}) ~= 0) + 0.5; %between S1 rows
+        % v1brk = find(diff(chshank{m}(ord)) ~= 0) + 0.5; %between V1 columns
+        pan = uipanel(cohpfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+            'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
+        for k = 1:nhm
+            %one color scale per row (both bands), 0 in the middle
+            if k <= ncm
+                vals = coh_pairz{m}(ordv,ords,:,k); % [V1 ch x S1 signals x bands] z vs the pair's own null
+            else
+                vals = coh_lagpair{m}(ordv,ords,:); % [V1 ch x S1 signals x bands] ms
+                vals(coh_clsig{m}(ordv,ords,:,1) == false) = NaN; %only the pairs in a significant coherence cluster
+            end
+            lim = max(abs(vals),[],'all');
+            for b = 1:ncb
+                val = vals(:,:,b)'; % [S1 signals x V1 ch]
+                ax = subplot(nhm, ncb, (k-1)*ncb + b, 'Parent',pan);
+                h = imagesc(ax, val);
+                set(h, 'AlphaData', double(isnan(val) == false)) %no value = blank
+                colormap(ax, bwr)
+                if lim > 0 && isfinite(lim)
+                    clim(ax, [-lim lim])
+                end
+                cb = colorbar(ax);
+                if isempty(s1brk) == false
+                    yline(ax, s1brk, 'k-', 'LineWidth',1.5) %row (or S1 shank) borders
+                end
+                if isempty(v1brk) == false
+                    xline(ax, v1brk, 'k-', 'LineWidth',1.5)
+                end
+
+                if k <= ncm
+                    %circle the pairs in a significant cluster
+                    [ri,ci] = find(coh_clsig{m}(ordv,ords,b,k)'); %S1 rows x V1 columns, like the heatmap
+                    hold(ax,'on')
+                    plot(ax, ci, ri, 'o', 'MarkerEdgeColor','k', 'MarkerFaceColor','w', 'MarkerSize',4)
+                    hold(ax,'off')
+                    cb.Label.String = 'z vs own stim-free null';
+                    if coh_side(k) == 1
+                        sidetxt = "one-sided, clusters of z > " + coh_clust_z + ", mass > ";
+                    else
+                        sidetxt = "two-sided, clusters of |z| > " + coh_clust_z + ", |mass| > ";
+                    end
+                    nsig = sum(abs(coh_clmass{m}{b,k}) > coh_clthr(m,b,k));
+                    title(ax, {char(coh_hmnames(k) + ", " + coh_bandnames(b)), ...
+                        char(sidetxt + compose("%.1f", coh_clthr(m,b,k)) + ": " + nsig + " clusters, " + numel(ri) + ...
+                        " of " + nv*ns + " pairs")}, 'FontSize',8)
+                else
+                    cb.Label.String = 'ms, + = S1 leads';
+                    title(ax, {char(coh_hmnames(k) + ", " + coh_bandnames(b)), ...
+                        'descriptive (not tested), pairs in a significant coherence cluster'}, 'FontSize',8)
+                end
+
+                yticks(ax, 1:ns)
+                yticklabels(ax, coh_s1lab{m}(ords))
+                tickstep = max(1, round(nv/32)); %don't label every channel when there are many
+                xticks(ax, 1:tickstep:nv)
+                xticklabels(ax, "ch" + chanlist{m}(ordv(1:tickstep:nv)) + " s" + chshank{m}(ordv(1:tickstep:nv)) + ...
+                    " r" + chrow{m}(ordv(1:tickstep:nv)))
+                xtickangle(ax, 90)
+                ax.FontSize = 7;
+                ylabel(ax, 'S1 signal')
+                xlabel(ax, 'V1 channel')
+            end
+        end
+        sgtitle(pan, mice(m) + ": " + ntrials(m) + " trials, post (" + null_post_ms(1) + "-" + null_post_ms(2) + ...
+            " ms, one segment) vs each pair's own stim-free null (" + niter + " draws), every S1 signal (" + coh_s1_mode + ...
+            ") x V1 channel, clusters: " + coh_clust_mode, 'Interpreter','none')
+    end
+
+    %the slider (finds the panels by their Tag, so it still works in the saved figure)
+    npan = numel(cohuse);
+    if npan > 1
+        uicontrol(cohpfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+            'String','animal:', 'HorizontalAlignment','right')
+        uicontrol(cohpfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+            'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
+            'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
+            num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
+    end
+    drawnow
+
+    if plotsave == 1
+        if isfolder([save_directory '\Figures_StochResMulti']) == false
+            mkdir([save_directory '\Figures_StochResMulti'])
+        end
+        savefig(cohpfig,[save_directory '\Figures_StochResMulti\S1V1_coherence_granger_pairs'],'compact')
+    end
+
+    %the coherence part of the report: per animal, measure and band, each significant cluster
+    report_coh = strings(0,1);
+    report_coh(end+1) = "S1 vs V1 coherence, phase lag and Granger (" + coh_s1_mode + " S1 signals, post " + null_post_ms(1) + "-" + ...
+        null_post_ms(2) + " ms as one segment vs each pair's own stim-free null, " + niter + " draws, " + coh_nt0 + ...
+        " stim-free segments per trial; clusters: " + coh_clust_mode + ", z > " + coh_clust_z + "):";
+    for m = cohuse
+        report_coh(end+1) = "   " + mice(m) + ": " + numel(chanlist{m}) + " V1 channels x " + numel(coh_s1lab{m}) + ...
+            " S1 signals = " + numel(chanlist{m})*numel(coh_s1lab{m}) + " pairs"; %#ok<SAGROW>
+        for k = 1:ncm
+            for b = 1:ncb
+                sig = find(abs(coh_clmass{m}{b,k}) > coh_clthr(m,b,k));
+                report_coh(end+1) = "      " + coh_names(k) + ", " + coh_bandnames(b) + ": " + numel(sig) + ...
+                    " significant clusters (|mass| > " + compose("%.1f", coh_clthr(m,b,k)) + ")"; %#ok<SAGROW>
+                for c = sig
+                    report_coh(end+1) = "         cluster: " + sum(coh_clid{m}(:,:,b,k) == c, 'all') + " pairs, mass " + ...
+                        compose("%.1f", coh_clmass{m}{b,k}(c)) + ", p = " + compose("%.3f", coh_clp{m}{b,k}(c)); %#ok<SAGROW>
+                end
+            end
+        end
+    end
+    disp(join(report_coh, newline))
+end
+
+
+%% Data Analysis: S1 vs V1 band-power envelope coupling (post vs each pair's own stim-free null)
+
+%do S1 and V1 band POWER go up and down together after the whisker stimulus, at any phase? (SR needs whisker-driven
+%noise in V1, not phase locking, so the coherence can miss it). Every kept V1 channel x every S1 channel of the picked
+%shanks, on the LFP as stored (no ERP taken out), per env_bands band:
+%  1) envelopes: each channel's whole trial bandpassed (zero-phase Butterworth) and Hilbert transformed, the amplitude
+%     averaged into env_bin_ms bins
+%  2) envelope correlation in the post segment (null_post_ms, one stretch per trial), each trial's own mean out, pooled
+%     over trials: sum xy / sqrt(sum xx * sum yy)
+%  3) orthogonalized envelope correlation: the part of V1 at zero lag with S1 is taken out before its envelope is made
+%     (|V1 orth S1| = |V1| |sin(phase difference)|), and the other way round; the two correlations averaged (Hipp et al.
+%     2012). A signal both probes share at zero lag (a common reference) can't make it
+%  4) each one minus its trial-shuffle predictor: the same correlation between DIFFERENT trials (S1 of trial i with V1
+%     of trial j, every i ~= j, worked out exactly from the trial sums). That's what the stimulus-locked power time
+%     course both areas share gives on its own, so excess = real - shuffle is only the trial-by-trial co-fluctuation
+%  5) lead / lag (descriptive, not tested): the peak of the excess cross-correlation of the envelopes within
+%     +/- env_lag_ms (the shifted bins come from outside the segment), + = S1 power leads V1
+%The test, per pair: the real excess as a robust z vs the same pair's excess on fake trials from the stim-free parts of
+%the same trials (each trial one random stim-free segment per draw, the same for every pair and band, null_iter draws;
+%median, 1.4826 x MAD), one-sided (above). Corrected over the animal's pairs with clusters: neighboring pairs
+%(env_clust_mode) with z > env_clust_z form a cluster, its mass = the sum of their z; a cluster counts if its mass beats
+%the largest cluster mass of 1 - null_alpha of the draws.
+%Speed: the per-trial, per-segment sums are worked out once for every segment, and each draw just adds other entries of
+%them (a sparse matrix), as in the coherence. Memory: each band's S1 analytic signals are kept for the animal (~0.2 GB
+%for 32 S1 channels at 50 trials)
+if do_env == 1
+    if do_s1 ~= 1 || exist('s1_use','var') == false || exist('lfp_s1','var') == false
+        error('The envelope coupling needs lfp_s1 and s1_use: run the S1 loading and shank pick sections (do_s1 = 1) first')
+    end
+    if do_null ~= 1
+        error('The envelope test needs the whole trial loaded (for the stim-free draws): set do_null = 1 in Setup and load again')
+    end
+    if any(env_clust_mode == ["depth","s1shank"]) == false
+        error('env_clust_mode has to be "depth" or "s1shank"')
+    end
+    disp('Envelope: S1 vs V1 band-power envelope coupling, every channel pair (this takes a while)')
+    tic
+    niter = null_iter;
+    npg = 1 + niter; %pages: the real post, then each draw's fake post
+    nbe = size(env_bands,1);
+    env_bandnames = env_bands(:,1)' + "-" + env_bands(:,2)' + " Hz";
+    env_names = ["envelope correlation","orthogonalized envelope correlation"];
+    nem = numel(env_names);
+
+    %the bandpass filters, second-order sections (as the stacked trials)
+    env_sos = cell(1,nbe);
+    env_g = cell(1,nbe);
+    for b = 1:nbe
+        [z,p,k] = butter(2, env_bands(b,:)/(fs/2), 'bandpass');
+        [env_sos{b},env_g{b}] = zp2sos(z,p,k);
+    end
+
+    %bins: the whole trial in env_bin_ms bins, the post segment and the lag range in bins
+    ebin = env_bin_ms*fs/1000; %samples per bin
+    nbt = floor(numel(t_lfp)/ebin); %bins per trial (a leftover part bin at the end is dropped)
+    binfun = @(E) reshape(mean(reshape(E(1:nbt*ebin,:), ebin, nbt, []),1), nbt, []); % [samples x trials] -> [bins x trials]
+    seglen = null_post_ms(2) - null_post_ms(1); %ms
+    nsb = floor(seglen/env_bin_ms); %bins per segment
+    nlag = round(env_lag_ms/env_bin_ms); %bins of lag each way
+    env_lags = (-nlag:nlag)*env_bin_ms; %ms
+
+    %the stim-free segments: starts on a tc_step_ms grid, each one (widened by the lag range) outside null_excl_ms and
+    %env_edge_ms away from the trial ends
+    estretch = [t_lfp(1)+env_edge_ms null_excl_ms(1); null_excl_ms(2) t_lfp(end)+1-env_edge_ms]; %ms, the two usable stim-free parts
+    est = [];
+    for b = 1:2
+        est = [est, estretch(b,1)+env_lag_ms : tc_step_ms : estretch(b,2)-env_lag_ms-seglen]; %#ok<AGROW>
+    end
+    env_t0s = est - null_post_ms(1); %ms, the fake onsets (their post segment starts null_post_ms(1) after them)
+    env_nt0 = numel(env_t0s);
+    if env_nt0 == 0
+        error('No stim-free segment fits: shorten null_post_ms, env_lag_ms or env_edge_ms, or narrow null_excl_ms')
+    end
+
+    %segment 1 = the real post, then the stim-free ones: the bins of each, and the real post's bins at every lag
+    segs = [null_post_ms(1) est]; %ms, segment starts
+    nseg = numel(segs);
+    sbin = round((segs - t_lfp(1))/env_bin_ms) + 1 + (0:nsb-1)'; % [bins x segments] bin numbers within the whole trial
+    lbin = sbin(:,1) + (-nlag:nlag); % [bins x lags] the real post's bins, shifted by each lag
+
+    env_s1ch = cell(1,nmice); %{animals} (1 x S1 ch) raw channel IDs of the S1 channels used, shank by shank, top to bottom
+    env_s1lab = cell(1,nmice); %{animals} (1 x S1 ch) string labels
+    env_s1sh = cell(1,nmice); %{animals} (1 x S1 ch) shank of each, for the neighbors and the heatmap order
+    env_s1row = cell(1,nmice); %{animals} (1 x S1 ch) ProbeMaps row of each
+    env_pair = cell(1,nmice); %{animals} [V1 ch (chanlist order) x S1 ch x bands x 2 measures] real post excess (tested)
+    env_raw = cell(1,nmice); %{animals} the same shape, real post correlation before the shuffle predictor is taken off
+    env_shuf = cell(1,nmice); %{animals} the same shape, the trial-shuffle predictor
+    env_lagpair = cell(1,nmice); %{animals} [V1 ch x S1 ch x bands] ms, peak of the excess cross-correlation, + = S1 leads
+    env_pairz = cell(1,nmice); %{animals} [V1 ch x S1 ch x bands x 2] real post excess as a robust z vs the pair's own null
+    env_pairp = cell(1,nmice); %{animals} the same shape, uncorrected one-sided p
+    env_clid = cell(1,nmice); %{animals} the same shape, cluster number of each pair (0 = in no cluster)
+    env_clsig = cell(1,nmice); %{animals} the same shape, logical: in a significant cluster
+    env_clmass = cell(1,nmice); %{animals}{bands x 2} (1 x clusters) mass of each real cluster
+    env_clp = cell(1,nmice); %{animals}{bands x 2} (1 x clusters) p of each real cluster
+    env_clthr = nan(nmice, nbe, nem); % [animals x bands x 2] the cluster mass threshold
+    rng(rng_seed) %the same null on a re-run
+    for m = 1:nmice
+        if ntrials(m) == 0 || any(s1_use{m}) == false || size(lfp_s1{m},1) ~= ntrials(m)
+            continue
+        end
+        ntr = ntrials(m);
+        nv = numel(chanlist{m});
+
+        %the S1 channels of the picked shanks, shank by shank, top to bottom (as the coherence)
+        s1ch = find(s1_use{m});
+        [~,o] = sortrows([chshank_s1{m}(s1ch) chrow_s1{m}(s1ch)]);
+        s1ch = s1ch(o);
+        ns = numel(s1ch);
+        npair = nv*ns;
+        env_s1ch{m} = chanlist_s1{m}(s1ch)';
+        env_s1sh{m} = chshank_s1{m}(s1ch)';
+        env_s1row{m} = chrow_s1{m}(s1ch)';
+        env_s1lab{m} = ("ch" + chanlist_s1{m}(s1ch) + " s" + chshank_s1{m}(s1ch) + " r" + chrow_s1{m}(s1ch))';
+
+        %the draws: each trial one random stim-free segment per draw, shared by every pair and band. W adds the
+        %per-trial, per-segment values into the pages: the real post (page 1 = segment 1), then each draw
+        pick = randi(env_nt0, ntr, niter); % [trials x draws] each trial's stim-free segment (segment pick+1)
+        wrow = (1:ntr)' + pick*ntr; % [trials x draws] row of (trial, segment) in trial + (segment-1)*trials
+        wcol = repmat(2:npg, ntr, 1);
+        W = sparse([(1:ntr)'; wrow(:)], [ones(ntr,1); wcol(:)], 1, ntr*nseg, npg); % [(trials*segments) x pages]
+
+        env_pair{m} = zeros(nv, ns, nbe, nem);
+        env_raw{m} = zeros(nv, ns, nbe, nem);
+        env_shuf{m} = zeros(nv, ns, nbe, nem);
+        env_lagpair{m} = zeros(nv, ns, nbe);
+        pne = zeros(nbe, nem, niter, npair, 'single'); %every pair's draws: fake post excess, both measures
+        for b = 1:nbe
+            %S1 first: each channel's analytic signal (kept for the orthogonalized pairs), its envelope's segments
+            %(each trial's own mean out) and their trial sums in every page
+            Xa = complex(zeros(numel(t_lfp), ntr, ns, 'single')); % [t_lfp x trials x S1 ch] single, half the memory
+            Xseg = zeros(nsb, ntr, nseg, ns, 'single'); % [bins x trials x segments x S1 ch]
+            Xsum = zeros(nsb, npg, ns); % [bins x pages x S1 ch]
+            for i = 1:ns
+                A = hilbert(filtfilt(env_sos{b}, env_g{b}, double(lfp_s1{m}(:,:,s1ch(i)))')); % [t_lfp x trials]
+                Xa(:,:,i) = A;
+                E = binfun(abs(A));
+                xs = permute(reshape(E(sbin(:),:), nsb, nseg, ntr), [1 3 2]); % [bins x trials x segments]
+                xs = xs - mean(xs,1);
+                Xseg(:,:,:,i) = xs;
+                Xsum(:,:,i) = reshape(xs, nsb, [])*W;
+            end
+
+            %then each V1 channel with every S1 channel
+            for v = 1:nv
+                disp(['Envelope: ' char(mice(m)) ', ' char(env_bandnames(b)) ', V1 channel ' num2str(v) ' of ' num2str(nv) ' x ' num2str(ns) ' S1 channels'])
+                Ya = hilbert(filtfilt(env_sos{b}, env_g{b}, double(lfp_raw{m}(:,:,v))')); % [t_lfp x trials]
+                Yamp = abs(Ya);
+                E = binfun(Yamp);
+                ys = permute(reshape(E(sbin(:),:), nsb, nseg, ntr), [1 3 2]); % [bins x trials x segments]
+                ys = ys - mean(ys,1);
+                Ysum = reshape(ys, nsb, [])*W; % [bins x pages]
+                %the real post's V1 envelope at every lag (for the lead / lag), each lag's own mean out
+                Yl = reshape(E(lbin(:),:), nsb, 2*nlag+1, ntr); % [bins x lags x trials]
+                Yl = Yl - mean(Yl,1);
+                syl = sum(Yl.^2, [1 3]); % [1 x lags]
+                ysl = sum(Yl, 3); % [bins x lags] trial sums
+
+                for i = 1:ns
+                    pr = v + (i-1)*nv; %pair number
+                    xs = double(Xseg(:,:,:,i));
+
+                    %the orthogonalized envelopes, both ways: |Im(V1 conj(S1))| = |V1| |S1| |sin(phase difference)|
+                    Xai = double(Xa(:,:,i));
+                    c = abs(imag(Ya .* conj(Xai)));
+                    E = binfun(c ./ abs(Xai)); %|V1 orth S1|
+                    yo = permute(reshape(E(sbin(:),:), nsb, nseg, ntr), [1 3 2]);
+                    yo = yo - mean(yo,1);
+                    E = binfun(c ./ Yamp); %|S1 orth V1|
+                    xo = permute(reshape(E(sbin(:),:), nsb, nseg, ntr), [1 3 2]);
+                    xo = xo - mean(xo,1);
+
+                    %the correlation and its trial-shuffle predictor in every page: 1) S1 with V1, 2) S1 with V1 orth S1,
+                    %3) S1 orth V1 with V1
+                    rd = zeros(3, npg);
+                    sd = zeros(3, npg);
+                    for d = 1:3
+                        switch d
+                            case 1
+                                x = xs; y = ys; xsum = Xsum(:,:,i); ysum = Ysum;
+                            case 2
+                                x = xs; y = yo; xsum = Xsum(:,:,i); ysum = reshape(yo, nsb, [])*W;
+                            case 3
+                                x = xo; y = ys; xsum = reshape(xo, nsb, [])*W; ysum = Ysum;
+                        end
+                        sxy = reshape(sum(x.*y,1), 1, [])*W; % [1 x pages] pooled over each page's trials
+                        nrm = sqrt((reshape(sum(x.^2,1), 1, [])*W) .* (reshape(sum(y.^2,1), 1, [])*W));
+                        rd(d,:) = sxy ./ nrm;
+                        sd(d,:) = (sum(xsum.*ysum,1) - sxy) / (ntr-1) ./ nrm; %every trial with every OTHER trial
+                    end
+                    ex = rd - sd; %the excess
+                    env_pair{m}(v,i,b,:) = [ex(1,1) mean(ex(2:3,1))];
+                    env_raw{m}(v,i,b,:) = [rd(1,1) mean(rd(2:3,1))];
+                    env_shuf{m}(v,i,b,:) = [sd(1,1) mean(sd(2:3,1))];
+                    pne(b,1,:,pr) = ex(1,2:end);
+                    pne(b,2,:,pr) = mean(ex(2:3,2:end),1);
+
+                    %lead / lag: the real post's excess cross-correlation, V1 shifted against S1
+                    xl = xs(:,:,1); % [bins x trials] S1, real post
+                    sxyl = sum(reshape(xl, nsb, 1, ntr) .* Yl, [1 3]); % [1 x lags]
+                    ccl = (sxyl - (sum(sum(xl,2) .* ysl, 1) - sxyl) / (ntr-1)) ./ sqrt(sum(xl.^2,'all') * syl);
+                    [~,il] = max(ccl);
+                    env_lagpair{m}(v,i,b) = env_lags(il);
+                end
+            end
+        end
+        clear Xa Xseg Xsum A Ya Yamp E xs ys yo xo x y c Xai Yl
+
+        %neighbors: V1 always same row, next shank; S1 the same for "depth", same shank, next row for "s1shank".
+        %"next" = the next KEPT channel in that row (or on that shank)
+        Anb = cell(1,2); %{V1, S1} [channels x channels] logical
+        for ar = 1:2
+            if ar == 1
+                rw = chrow{m};
+                sh = chshank{m};
+            else
+                rw = env_s1row{m}';
+                sh = env_s1sh{m}';
+            end
+            if ar == 1 || env_clust_mode == "depth"
+                grp = rw; %same row, next shank
+                ord = sh;
+            else
+                grp = sh; %same shank, next row
+                ord = rw;
+            end
+            Anb{ar} = false(numel(grp), numel(grp));
+            for g = unique(grp)'
+                in = find(grp == g);
+                [~,o] = sort(ord(in));
+                in = in(o);
+                for j = 1:numel(in)-1
+                    Anb{ar}(in(j),in(j+1)) = true;
+                    Anb{ar}(in(j+1),in(j)) = true;
+                end
+            end
+        end
+        %pairs (v + (i-1)*nv) are neighbors if they share the S1 channel and their V1 channels are neighbors, or the other way
+        Ap = (kron(sparse(double(Anb{2})), speye(nv)) + kron(speye(ns), sparse(double(Anb{1})))) > 0; % [pairs x pairs]
+
+        %each pair against its own null as a robust z, then clusters in the real post and in every draw
+        env_pairz{m} = nan(nv, ns, nbe, nem);
+        env_pairp{m} = nan(nv, ns, nbe, nem);
+        env_clid{m} = zeros(nv, ns, nbe, nem);
+        env_clsig{m} = false(nv, ns, nbe, nem);
+        env_clmass{m} = cell(nbe, nem);
+        env_clp{m} = cell(nbe, nem);
+        for k = 1:nem
+            for b = 1:nbe
+                nb = double(reshape(pne(b,k,:,:), niter, npair)); % [draws x pairs] each pair's fake post excess
+                rb = reshape(env_pair{m}(:,:,b,k), 1, npair); % [1 x pairs] the real post excess
+                mid = median(nb,1);
+                sc = 1.4826*median(abs(nb - mid),1); %robust SD of each pair's null
+                zall = ([rb; nb] - mid) ./ sc; % [pages x pairs] the real post, then each draw, as z
+                env_pairz{m}(:,:,b,k) = reshape(zall(1,:), nv, ns);
+                env_pairp{m}(:,:,b,k) = reshape((1 + sum(nb >= rb,1)) / (niter + 1), nv, ns);
+
+                %clusters: neighboring pairs above env_clust_z, mass = the sum of their z; each draw keeps its largest
+                lab1 = zeros(1, npair); %the real post's cluster number of each pair
+                mass1 = zeros(1,0); %the real post's cluster masses
+                maxmass = zeros(niter,1); %each draw's largest cluster mass (0 = no cluster)
+                for pg = 1:npg
+                    in = find(zall(pg,:) > env_clust_z);
+                    if isempty(in)
+                        continue
+                    end
+                    lab = conncomp(graph(Ap(in,in))); %cluster number of each pair above the threshold
+                    mass = accumarray(lab', zall(pg,in)')';
+                    if pg == 1
+                        lab1(in) = lab;
+                        mass1 = mass;
+                    else
+                        maxmass(pg-1) = max(mass);
+                    end
+                end
+                env_clthr(m,b,k) = prctile(maxmass, 100*(1 - null_alpha));
+                env_clmass{m}{b,k} = mass1;
+                env_clp{m}{b,k} = (1 + sum(maxmass >= mass1,1)) / (niter + 1);
+                env_clid{m}(:,:,b,k) = reshape(lab1, nv, ns);
+                env_clsig{m}(:,:,b,k) = reshape(ismember(lab1, find(mass1 > env_clthr(m,b,k))), nv, ns);
+            end
+        end
+        clear pne nb zall
+    end
+    envuse = find(cellfun(@isempty, env_pairz) == false); %animals with pairs
+    elapsed_time = toc;
+    fprintf('envelope execution time: %.2f seconds\n', elapsed_time);
+end
+
+
+%% Data Visualization: S1 vs V1 band-power envelope coupling
+
+%one figure, one panel per animal (slider, or the left / right arrow keys): every S1 channel (rows) x V1 channel
+%(columns), in the order of the cluster neighbors so each cluster is one patch (V1 row by row, shanks within a row; S1
+%the same for "depth", shank by shank for "s1shank"), black lines between the rows (or S1 shanks). Heatmap rows: the
+%envelope correlation and the orthogonalized one, each the tested value (the pair's excess over the trial-shuffle
+%predictor as a z vs its own stim-free draws, 0 = white = what it shows with no stimulus), o = in a significant
+%cluster; then the lead / lag (ms, + = S1 power leads), only for the pairs in a significant cluster of the plain
+%envelope correlation (descriptive, not tested). One column per env_bands band. Only needs the section above
+if do_env == 1
+    bwr = [linspace(0,1,128)' linspace(0,1,128)' ones(128,1); ones(128,1) linspace(1,0,128)' linspace(1,0,128)'];
+    nrw = nem + 1; %heatmap rows: the two measures, then the lag
+
+    %--- each animal's pairs ---
+    envfig = figure('WindowKeyPressFcn',@animalslider_keypress); %left / right arrow keys step the slider
+    set(envfig, 'Position', get(0, 'Screensize'));
+    for a = 1:numel(envuse)
+        m = envuse(a);
+        nv = numel(chanlist{m});
+        ns = numel(env_s1lab{m});
+
+        %the order of the neighbors, and where one row (or S1 shank) ends and the next begins
+        [~,ordv] = sortrows([chrow{m} chshank{m}]); %V1 row by row, shanks within a row
+        v1brk = find(diff(chrow{m}(ordv)) ~= 0) + 0.5;
+        if env_clust_mode == "depth"
+            [~,ords] = sortrows([env_s1row{m}' env_s1sh{m}']); %S1 row by row too
+            s1brk = find(diff(env_s1row{m}(ords)) ~= 0) + 0.5;
+        else
+            ords = (1:ns)'; %S1 shank by shank, top to bottom (as stored)
+            s1brk = find(diff(env_s1sh{m}) ~= 0) + 0.5;
+        end
+        pan = uipanel(envfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+            'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
+        for k = 1:nrw
+            %one color scale per row (both bands), 0 in the middle
+            if k <= nem
+                vals = env_pairz{m}(ordv,ords,:,k); % [V1 ch x S1 ch x bands] z vs the pair's own null
+                lim = max(abs(vals),[],'all');
+            else
+                vals = env_lagpair{m}(ordv,ords,:); % [V1 ch x S1 ch x bands] ms
+                vals(env_clsig{m}(ordv,ords,:,1) == false) = NaN; %only the pairs in a significant cluster
+                lim = env_lag_ms;
+            end
+            for b = 1:nbe
+                val = vals(:,:,b)'; % [S1 ch x V1 ch]
+                ax = subplot(nrw, nbe, (k-1)*nbe + b, 'Parent',pan);
+                h = imagesc(ax, val);
+                set(h, 'AlphaData', double(isnan(val) == false)) %no value = blank
+                colormap(ax, bwr)
+                if lim > 0 && isfinite(lim)
+                    clim(ax, [-lim lim])
+                end
+                cb = colorbar(ax);
+                if isempty(s1brk) == false
+                    yline(ax, s1brk, 'k-', 'LineWidth',1.5) %row (or S1 shank) borders
+                end
+                if isempty(v1brk) == false
+                    xline(ax, v1brk, 'k-', 'LineWidth',1.5)
+                end
+
+                if k <= nem
+                    %circle the pairs in a significant cluster
+                    [ri,ci] = find(env_clsig{m}(ordv,ords,b,k)'); %S1 rows x V1 columns, like the heatmap
+                    hold(ax,'on')
+                    plot(ax, ci, ri, 'o', 'MarkerEdgeColor','k', 'MarkerFaceColor','w', 'MarkerSize',4)
+                    hold(ax,'off')
+                    cb.Label.String = 'z vs own stim-free null';
+                    nsig = sum(env_clmass{m}{b,k} > env_clthr(m,b,k));
+                    title(ax, {char(env_names(k) + " minus shuffle, " + env_bandnames(b)), ...
+                        char("one-sided, clusters of z > " + env_clust_z + ", mass > " + compose("%.1f", env_clthr(m,b,k)) + ...
+                        ": " + nsig + " clusters, " + numel(ri) + " of " + nv*ns + " pairs")}, 'FontSize',8)
+                else
+                    cb.Label.String = 'ms, + = S1 leads';
+                    title(ax, {char("envelope lead / lag, " + env_bandnames(b)), ...
+                        'descriptive (not tested), pairs in a significant envelope correlation cluster'}, 'FontSize',8)
+                end
+
+                yticks(ax, 1:ns)
+                yticklabels(ax, env_s1lab{m}(ords))
+                tickstep = max(1, round(nv/32)); %don't label every channel when there are many
+                xticks(ax, 1:tickstep:nv)
+                xticklabels(ax, "ch" + chanlist{m}(ordv(1:tickstep:nv)) + " s" + chshank{m}(ordv(1:tickstep:nv)) + ...
+                    " r" + chrow{m}(ordv(1:tickstep:nv)))
+                xtickangle(ax, 90)
+                ax.FontSize = 7;
+                ylabel(ax, 'S1 channel')
+                xlabel(ax, 'V1 channel')
+            end
+        end
+        sgtitle(pan, mice(m) + ": " + ntrials(m) + " trials, post (" + null_post_ms(1) + "-" + null_post_ms(2) + ...
+            " ms) envelope coupling minus the trial-shuffle predictor vs each pair's own stim-free null (" + niter + ...
+            " draws), clusters: " + env_clust_mode, 'Interpreter','none')
+    end
+
+    %the slider (finds the panels by their Tag, so it still works in the saved figure)
+    npan = numel(envuse);
+    if npan > 1
+        uicontrol(envfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+            'String','animal:', 'HorizontalAlignment','right')
+        uicontrol(envfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+            'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
+            'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
+            num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
+    end
+    drawnow
+
+    if plotsave == 1
+        if isfolder([save_directory '\Figures_StochResMulti']) == false
+            mkdir([save_directory '\Figures_StochResMulti'])
+        end
+        savefig(envfig,[save_directory '\Figures_StochResMulti\S1V1_envelope_pairs'],'compact')
+    end
+
+    %the envelope part of the report: per animal, measure and band, how big the raw correlation and the shuffle
+    %predictor are, and each significant cluster
+    report_env = strings(0,1);
+    report_env(end+1) = "S1 vs V1 band-power envelope coupling (post " + null_post_ms(1) + "-" + null_post_ms(2) + ...
+        " ms minus the trial-shuffle predictor vs each pair's own stim-free null, " + niter + " draws, " + env_nt0 + ...
+        " stim-free segments per trial; clusters: " + env_clust_mode + ", z > " + env_clust_z + "):";
+    for m = envuse
+        report_env(end+1) = "   " + mice(m) + ": " + numel(chanlist{m}) + " V1 channels x " + numel(env_s1lab{m}) + ...
+            " S1 channels = " + numel(chanlist{m})*numel(env_s1lab{m}) + " pairs"; %#ok<SAGROW>
+        for k = 1:nem
+            for b = 1:nbe
+                sig = find(env_clmass{m}{b,k} > env_clthr(m,b,k));
+                report_env(end+1) = "      " + env_names(k) + ", " + env_bandnames(b) + ": median r " + ...
+                    compose("%.3f", median(env_raw{m}(:,:,b,k),'all')) + ", median shuffle predictor " + ...
+                    compose("%.3f", median(env_shuf{m}(:,:,b,k),'all')) + "; " + numel(sig) + ...
+                    " significant clusters (mass > " + compose("%.1f", env_clthr(m,b,k)) + ")"; %#ok<SAGROW>
+                for c = sig
+                    report_env(end+1) = "         cluster: " + sum(env_clid{m}(:,:,b,k) == c, 'all') + " pairs, mass " + ...
+                        compose("%.1f", env_clmass{m}{b,k}(c)) + ", p = " + compose("%.3f", env_clp{m}{b,k}(c)); %#ok<SAGROW>
+                end
+            end
+        end
+    end
+    disp(join(report_env, newline))
+end
 
 
 
