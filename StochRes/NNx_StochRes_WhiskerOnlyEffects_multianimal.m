@@ -50,6 +50,14 @@
 %   stretch per trial), each minus its trial-shuffle predictor (what the shared stimulus-locked power time course gives
 %   on its own); each pair's excess as a z vs its own stim-free null, corrected over pairs with clusters of neighboring
 %   pairs (env_clust_mode). Lead / lag (excess envelope cross-correlation peak) is descriptive only.
+%   S1 MUA vs V1 per frequency (after the envelope coupling, do_s1mua = 1): the per-frequency trial correlation again,
+%   with S1 = its MUA (the spiking file, only the kept channels of the S1 shank with the highest
+%   ProbeInfo.ShankLabels{2}.(mua_s1_label) score, the peak whisker shank) instead of its LFP. MUA is local, so it can't
+%   share far-field or reference signal with the V1 LFP. Per trial: the S1 rate and the spectrum of that rate in the
+%   post segment, absolute (no pre-stim baseline, since S1 spiking can be 0 without a stimulus), each channel, then the
+%   median over channels; Spearman across trials vs the V1 % change (v1rk_spec) per frequency, tested against the same
+%   kind of stim-free null. The rate is one value per trial and is correlated with V1 at every frequency: a spike
+%   train's spectrum grows with its rate, so the rate curve shows how much of the spectrum curve is just more spikes.
 %   Later parts (not here yet): the MUA SR measures (L vs LW response size / AUC, trial-to-trial correlation).
 %
 % Inputs:
@@ -57,7 +65,8 @@
 %     FA and 1/f settings, time course, null, S1 (do_s1, s1_plot_ms, s1_shanks_set, rk_*, tf_*), S1 vs V1 coupling
 %     (do_coh, coh_bands, coh_ntop (TEMPORARY test only), coh_s1_mode, gc_bin_ms, gc_order, coh_clust_z,
 %     coh_clust_mode), envelope coupling
-%     (do_env, env_bands, env_bin_ms, env_lag_ms, env_edge_ms, env_clust_z, env_clust_mode), plot toggles
+%     (do_env, env_bands, env_bin_ms, env_lag_ms, env_edge_ms, env_clust_z, env_clust_mode), S1 MUA (do_s1mua,
+%     mua_s1_label, stim_onset_30k, mua_blk_ms), plot toggles
 %     s1_shanks_set (cell {mice entries}) - (1 x shanks) S1 shanks (ProbeMaps columns) per animal, in mice order;
 %       an empty entry or {} = that animal is picked by eye
 %   Typed in while running (do_s1 = 1): the S1 shanks to use per animal not set in s1_shanks_set (inputdlg), then
@@ -75,6 +84,13 @@
 %     .Ch_Remove (cell {probes}) - raw channel IDs left out
 %     .ShankLabels (cell {probes}) - struct per probe, .Light (1 x shanks) score; the highest = the stacked-trial V1
 %       shank (last section only; NNx_editProbeInfo_ChLabel_StimData.m)
+%       (do_s1mua) ShankLabels{2}.(mua_s1_label) (1 x shanks) - S1 probe score; the highest = the S1 MUA shank (an
+%       animal without it is left out of the S1 MUA, noted in run_notes)
+%   (do_s1mua) <lfp_dir>\..\Spiking\<animal>\<animal>-<stim>-spiking_results.mat, the spiking file of each picked LFP
+%     file (path: \LFP\ -> \Spiking\, -LFP.mat -> -spiking_results.mat; saved -v7.3, read with matfile), variables:
+%     stim_spike_stimchunks (double 0/1, trials x samples x channels) - 1 at each threshold crossing onset, 30 kHz,
+%       stimulus onset at sample stim_onset_30k (150001) (NNx_BaseAnalysis.m)
+%     tr_keep, tr_remove - as in the LFP file (checked: they must match)
 %   Inferred data contracts (not stated upstream, flagged):
 %     - channel index (dim 3) of stim_lfp_stimchunks = raw channel ID (true when ChanIds = 1:Chans)
 %     - the 2000 ms before the stimulus are free of the previous trial's response
@@ -86,6 +102,10 @@
 %     - (do_s1 + do_null) lfp_s1 holds the whole trial (t_lfp), since it is loaded with loadsamp(inkeep) like lfp_raw;
 %       the S1 vs V1 null takes its fake trials from there
 %     - (stacked trials) ShankLabels{V1 probe}.Light has one score per ProbeMaps column (shank)
+%     - (do_s1mua) the spiking file covers the same -5000 to +10000 ms per trial as the LFP file (the t_lfp stretch is
+%       read at 30 samples per ms from stim_onset_30k; checked only that it doesn't run off the end), and dim 3 of
+%       stim_spike_stimchunks holds both probes' raw channel IDs, like the LFP; ShankLabels{2} has one score per
+%       ProbeMaps{2} column (shank)
 %
 % Outputs: saved to <save_directory>\StochRes_multi\StochRes_multi_whisker.mat in the last section (results only,
 %   not lfp / lfp_raw), plus figures in <save_directory>\Figures_StochResMulti (plotsave = 1). Workspace variables:
@@ -226,6 +246,24 @@
 %     env_clmass, env_clp (cell {animals}{bands x 2}) - (1 x clusters) each real cluster's mass (sum of z) and p vs the
 %       draws' largest cluster mass; env_clthr (animals x bands x 2) - the mass threshold (1 - null_alpha percentile)
 %     envuse (1 x animals used) - animals with pairs; report_env (string) - its report lines
+%   S1 MUA vs V1 per frequency (do_s1mua = 1; mua_s1 itself is not saved, like lfp_s1; measures in mua_names order:
+%   S1 MUA rate spectrum, S1 MUA rate):
+%     mua_s1shank (animals x 1) - ProbeMaps{2} column of the peak mua_s1_label shank (NaN = no score)
+%     mua_s1ch (cell {animals}) - (channels x 1) raw IDs of its kept channels
+%     mua_s1 (cell {animals}) - (trials x t_lfp x those channels) uint8, spikes per 1 ms, the same trials as lfp_raw
+%     mua_rate_ms (1 x 2) ms - the post stretch the rate is counted over (the tc_post windows' span)
+%     s1mua_rate (cell {animals}) - (trials x 1) spikes/s, median over the shank's channels
+%     s1mua_spec (cell {animals}) - (tc_f x trials) (spikes/s)^2/Hz, multitaper of the rate (each window's own mean
+%       out), mean over the tc_post windows, median over the shank's channels
+%     mua_ratemed, mua_zero (animals x 1) - median S1 rate over trials (spikes/s), share of trials with rate 0
+%     mua_rho (animals x tc_f x 2) - Spearman S1 vs V1 (v1rk_spec) across trials, per frequency
+%     mua_n, mua_meanrho (tc_f x 2) - animals, mean rho via Fisher z; muause (1 x animals used) - animals with a rho
+%     mua_hasnull (logical) - the null was run; muan_rho (animals x tc_f x 2 x null_iter) - Spearman of the stim-free
+%       fake trials; muan_p (animals x tc_f x 2) - one-sided p of the real rho vs its own null
+%     muan_obs, muan_mid (tc_f x 2) - Fisher z: the real mean over animals, the null median; muan_popnull (tc_f x 2 x
+%       null_iter) - each draw's mean Fisher z; muan_ppop (tc_f x 2) - one-sided p, uncorrected; muan_thr (1 x 2) -
+%       corrected z distance (max statistic, 1 - null_alpha); muan_sig (tc_f x 2, logical) - above the null
+%     report_mua (string) - its report lines
 %   Across animals (NOT MADE while the Pre vs Post stats are commented out):
 %     am_vals (cell {measures}) - (animals x windows) per-animal values (channel medians; FA dim as is)
 %     am_names, am_labels (string, 1 x measures) - measure keys and labels
@@ -248,6 +286,9 @@
 %   shank" neighbors depend on it); "next" = the next KEPT channel, so a removed channel doesn't break a cluster and two
 %   picked S1 shanks with an unpicked one between them still count as neighbors; each trial is bandpassed whole, and
 %   env_edge_ms keeps the stim-free segments away from the filter / Hilbert edges at the trial ends
+%   The S1 MUA vs V1 sections need the S1 loading (chanlist_s1, chshank_s1; not the by-eye shank pick), the time course, the stim-free null (do_null = 1: the
+%   whole trial, and its fake onsets wst / bidx / pidx / t0s) and the V1 ranking (v1rk_spec) sections run first;
+%   matfile (base MATLAB), tiedrank / corr / prctile (Statistics Toolbox)
 %
 
 %% Setup: Specify Animals, Conditions, and Analysis Info
@@ -395,6 +436,17 @@ env_clust_z = 1.645; %cluster-forming threshold: only pairs with a z above this 
 env_clust_mode = "depth"; %which pairs are neighbors (can join one cluster):
     % "depth" = S1 and V1 both: same ProbeMaps row, next shank
     % "s1shank" = S1: same shank, next row; V1: same row, next shank
+
+%%%S1 MUA vs V1 per frequency (do trials with more S1 spiking, or more rhythmic S1 spiking, have more V1 power?)%%%
+%the per-frequency trial correlation again, but S1 = its MUA (spiking file, the peak whisker shank only) instead of its
+%LFP: each trial's S1 rate and the spectrum of that rate in the post segment (no pre-stim baseline: S1 spiking can be 0
+%without a stimulus) vs the V1 % change (v1rk_spec), vs the same stim-free null. Needs do_s1 = 1, do_tc = 1, do_null = 1
+do_s1mua = 1;
+    % 0 = no
+    % 1 = yes
+mua_s1_label = "Whisker"; %ShankLabels score on the S1 probe: only the shank with the highest one is used (its kept channels)
+stim_onset_30k = 150001; %sample of stimulus onset (0 ms) in stim_spike_stimchunks, 30 kHz (5 s pre-stim)
+mua_blk_ms = 200; %ms of trial read from the spiking file at a time (all picked S1 channels at once, ~100-300 MB per read)
 
 %%%Statistics (across animals)%%% (section commented out for now)
 min_animals = 3; %fewest animals for a Pre vs Post test
@@ -4756,6 +4808,455 @@ if do_env == 1
         end
     end
     disp(join(report_env, newline))
+end
+
+
+
+
+%Now beginning the S1 MUA vs V1 per-frequency section
+
+
+
+%% Data Extraction: S1 MUA (the peak whisker shank, same trials as V1)
+
+%the spiking file of each picked LFP file (same recording: 0/1 threshold crossing onsets, 30 kHz), only the kept
+%channels of ONE S1 shank: the one with the highest ProbeInfo.ShankLabels{2}.(mua_s1_label) score (the peak whisker
+%shank, not the by-eye pick), and the trials V1 kept (read back from trinfo, so S1 MUA and V1 LFP are paired trial by
+%trial), the same time stretch as lfp_s1 (t_lfp), as spikes per 1 ms. Files go in the same order as the V1 loading, so
+%the file numbers match trinfo. matfile reads evenly spaced ranges only, and the file is stored in little pieces of all
+%trials x all channels x a few samples, so every channel of the shank is read at once, mua_blk_ms of time at a time (as
+%NNx_StochRes_MUA_singleanimal.m), and only the good trials + the shank's channels are kept
+if do_s1mua == 1
+    if exist('chanlist_s1','var') == false
+        error('The S1 MUA needs the S1 channels: run the S1 loading section (do_s1 = 1) first')
+    end
+
+    %each animal's peak whisker shank on the S1 probe (probe 2) and its kept channels. No score = animal left out
+    mua_s1shank = nan(nmice,1); %ProbeMaps column of the peak whisker shank
+    mua_s1ch = cell(1,nmice); %{animals} [channels x 1] raw IDs of its kept channels
+    for m = 1:nmice
+        pinfo = load(fullfile(probeinfo_dir, mice(m) + "-ProbeInfo.mat"),'ProbeInfo');
+        pinfo = pinfo.ProbeInfo;
+        if isfield(pinfo,'ShankLabels') == false || numel(pinfo.ShankLabels) < 2 || isstruct(pinfo.ShankLabels{2}) == false ...
+                || isfield(pinfo.ShankLabels{2}, mua_s1_label) == false || all(isnan(pinfo.ShankLabels{2}.(mua_s1_label)))
+            run_notes(end+1) = mice(m) + ": no ShankLabels{2}." + mua_s1_label + " on the S1 probe, left out of the S1 MUA"; %#ok<SAGROW>
+            continue
+        end
+        [~,mua_s1shank(m)] = max(pinfo.ShankLabels{2}.(mua_s1_label)); %shank with the highest score (NaN shanks skipped)
+        mua_s1ch{m} = chanlist_s1{m}(chshank_s1{m} == mua_s1shank(m));
+        if isempty(mua_s1ch{m})
+            run_notes(end+1) = mice(m) + ": S1 peak " + mua_s1_label + " shank " + mua_s1shank(m) + " has no kept channels, left out of the S1 MUA"; %#ok<SAGROW>
+        end
+    end
+    clear pinfo
+
+    mua_fs = 30000; %Hz, MUA sampling rate
+    perms_mua = mua_fs/fs; %MUA samples per 1 ms bin (30)
+    nms = numel(t_lfp);
+    muasamp = stim_onset_30k + (t_lfp(1)*perms_mua : (t_lfp(end)+1)*perms_mua - 1); %samples of stim_spike_stimchunks covering t_lfp, 30 per ms
+
+    mua_s1 = cell(1,nmice); %{animals} [trials x t_lfp x peak whisker shank channels] uint8 spikes per 1 ms, same trials as lfp_raw / lfp_s1
+    filenum_mua = zeros(nmice,1); %files loaded so far per animal
+    tic
+    for con = 1:ncond
+        for file = 1:numel(superCondis_dir{con})
+            m = condiFileMice{con}(file);
+            filenum_mua(m) = filenum_mua(m) + 1;
+            trs = trinfo{m}(trinfo{m}(:,1) == filenum_mua(m), 2); %the trials V1 kept from this file (tr_keep values)
+            chs = mua_s1ch{m}; %raw IDs of the peak whisker shank's channels
+            if isempty(trs) || isempty(chs)
+                continue
+            end
+            [~,fname] = fileparts(superCondis_dir{con}{file});
+            disp(['S1 MUA: Loading ' fname])
+            spkfile = strrep(strrep(superCondis_dir{con}{file},'\LFP\','\Spiking\'),'-LFP.mat','-spiking_results.mat');
+            if isfile(spkfile) == false
+                error([fname ': no spiking file (' spkfile ')'])
+            end
+
+            %the spiking file has to hold the same trials as the LFP file (trs are tr_keep values of both)
+            sdat = matfile(spkfile); %-v7.3 file, read only the parts we need
+            sk = sdat.tr_keep; %matfile can't index with (:), so read them out first
+            sr = sdat.tr_remove;
+            lk = load(superCondis_dir{con}{file},'tr_keep','tr_remove');
+            if isequal(sk(:), lk.tr_keep(:)) == false || isequal(sr(:), lk.tr_remove(:)) == false
+                error([fname ': tr_keep / tr_remove in the spiking file differ from the LFP file'])
+            end
+            szspk = size(sdat,'stim_spike_stimchunks'); % [trials samples channels] without loading it
+            if muasamp(1) < 1 || muasamp(end) > szspk(2)
+                error([fname ': t_lfp runs off the end of the spiking trials (' num2str(szspk(2)) ' samples)'])
+            end
+
+            %read the block of trials + channels spanning the good ones, mua_blk_ms at a time, and count the spikes per ms
+            ntr = numel(trs);
+            nch = numel(chs);
+            tr_rng = min(trs):max(trs);
+            ch_rng = min(chs):max(chs);
+            counts = zeros(ntr, nms, nch, 'uint8'); % [good trials x t_lfp x shank channels] spikes per ms, uint8 (an 8th of double, so whole trials fit)
+            for b1 = 1:mua_blk_ms:nms
+                msb = b1:min(b1+mua_blk_ms-1, nms); %ms of t_lfp in this read
+                sidx = muasamp((msb(1)-1)*perms_mua+1 : msb(end)*perms_mua); %their MUA samples
+                blk = sdat.stim_spike_stimchunks(tr_rng,sidx,ch_rng); % [trial block x samples x channel block] 0/1 spike onsets
+                blk = blk(trs - tr_rng(1) + 1, :, chs - ch_rng(1) + 1); %just the good trials and the shank's kept channels
+                counts(:,msb,:) = uint8(reshape(sum(reshape(blk,ntr,perms_mua,numel(msb),nch),2),ntr,numel(msb),nch)); %spikes per ms: group each ms's 30 samples, add them up
+            end
+            mua_s1{m} = cat(1, mua_s1{m}, counts); %pool the files of the same animal
+            clear blk counts sdat lk
+        end
+    end
+    elapsed_time = toc;
+    fprintf('S1 MUA loading execution time: %.2f seconds\n', elapsed_time);
+
+    %the trial counts should match V1's exactly
+    for m = 1:nmice
+        if isempty(mua_s1{m}) == false && size(mua_s1{m},1) ~= ntrials(m)
+            run_notes(end+1) = mice(m) + ": S1 MUA has " + size(mua_s1{m},1) + " trials, V1 " + ntrials(m) + " (should be the same), left out"; %#ok<SAGROW>
+        end
+    end
+end
+
+
+%% Data Analysis: S1 MUA rate + rate spectrum vs V1 per frequency (vs the stim-free null)
+
+%the per-frequency trial correlation of the S1 LFP section, with S1 = its MUA. Per channel of the S1 peak whisker shank, each trial: the
+%rate (spikes/s over the post windows' stretch, mua_rate_ms; = null_post_ms when the tc windows tile it) and the
+%spectrum of that rate (spikes per ms x 1000 = spikes/s, each window's own mean out, the time course multitaper on each
+%tc_post window, mean over them; (spikes/s)^2/Hz). No pre-stim baseline and no % change: S1 spiking can be 0 without a
+%stimulus. Median over the shank's channels. Then per frequency, Spearman across the trials of each animal against the
+%V1 % change (v1rk_spec): the rate spectrum at that frequency, and the rate itself (one value per trial against V1 at
+%every frequency: what "more S1 spikes" alone gives, since a spike train's spectrum floor grows with its rate). Across
+%animals mean Fisher z.
+%Null as the S1 LFP one: fake trials from the stim-free parts of the same trials (the power null's fake onsets), each
+%trial one random fake onset, the SAME one for S1 and V1, then exactly the real steps (V1: % change from its own fake
+%baseline; S1: its fake post windows, no baseline), null_iter times. Per animal: one-sided p. Across animals, draw by
+%draw: the mean Fisher z of the real rho vs each draw's, corrected over the frequencies with the max statistic.
+%rng(rng_seed) + the same draw loop as the S1 LFP null, so with the same animals the draws pick the same fake onsets
+if do_s1mua == 1
+    if exist('mua_s1','var') == false
+        error('The S1 MUA per-frequency correlation needs mua_s1: run the S1 MUA loading section first')
+    end
+    if exist('v1rk_spec','var') == false
+        error('The S1 MUA per-frequency correlation needs v1rk_spec: run the V1 trial ranking section first')
+    end
+    disp('S1 MUA vs V1: per-frequency trial correlation')
+    tic
+
+    %the post windows (time course grid, as the V1 side) and the stretch they cover, for the rate
+    muapost = find(tc_post); %windows of tc_starts
+    mua_rate_ms = [tc_starts(muapost(1)) tc_starts(muapost(end)) + tc_win_ms]; %ms
+    rateidx = t_lfp >= mua_rate_ms(1) & t_lfp < mua_rate_ms(2);
+    mua_names = ["S1 MUA rate spectrum", "S1 MUA rate"]; %the two S1 measures (3rd dim of mua_rho)
+    nmm = numel(mua_names);
+
+    s1mua_rate = cell(1,nmice); %{animals} [trials x 1] spikes/s, median over the peak whisker shank's channels
+    s1mua_spec = cell(1,nmice); %{animals} [tc_f x trials] (spikes/s)^2/Hz, mean over the post windows, median over the shank's channels
+    mua_rho = nan(nmice, tc_nf, nmm); % [animals x tc_f x measures] Spearman S1 vs V1 across trials
+    mua_ratemed = nan(nmice,1); %median S1 rate over the trials, spikes/s (report)
+    mua_zero = nan(nmice,1); %share of trials with a median S1 rate of 0 (ties in the Spearman, report)
+    for m = 1:nmice
+        if isempty(mua_s1{m}) || isempty(v1rk_spec{m}) || size(mua_s1{m},1) ~= ntrials(m)
+            continue
+        end
+        ntr = ntrials(m);
+        nch = size(mua_s1{m},3);
+
+        %the rate: spikes in the post stretch / its length, median over the channels
+        chrate = reshape(sum(mua_s1{m}(:,rateidx,:),2,'double'), ntr, nch) / (diff(mua_rate_ms)/1000); % [trials x channels] spikes/s
+        s1mua_rate{m} = median(chrate,2);
+        mua_ratemed(m) = median(s1mua_rate{m});
+        mua_zero(m) = mean(s1mua_rate{m} == 0);
+
+        %the rate spectrum: the time course multitaper on each post window, mean over the windows, median over the channels
+        chspec = zeros(tc_nf, nch, ntr); % [tc_f x channels x trials] (spikes/s)^2/Hz
+        for ch = 1:nch
+            for iw = muapost
+                Y0 = 1000 * double(mua_s1{m}(:, t_lfp >= tc_starts(iw) & t_lfp < tc_starts(iw) + tc_win_ms, ch))'; % [window samples x trials] spikes/s
+                Y0 = Y0 - mean(Y0,1); %each trial's own mean out (the rate is the other measure)
+                P = zeros(tc_nfft/2+1, ntr);
+                for j = 1:tc_ntap
+                    Y = fft(Y0 .* tc_tapers(:,j), tc_nfft);
+                    P = P + abs(Y(1:tc_nfft/2+1,:)).^2;
+                end
+                P = P / tc_ntap / fs; %one-sided power spectral density, (spikes/s)^2/Hz (same steps as the LFP)
+                P(2:end-1,:) = 2*P(2:end-1,:);
+                chspec(:,ch,:) = chspec(:,ch,:) + reshape(P(tc_fkeep,:), tc_nf, 1, ntr) / numel(muapost); %mean over the post windows
+            end
+        end
+        s1mua_spec{m} = reshape(median(chspec,2), tc_nf, ntr);
+
+        %per frequency, S1 vs V1 across trials (Spearman): the rate spectrum at that frequency, and the rate
+        for fi = 1:tc_nf
+            mua_rho(m,fi,1) = corr(s1mua_spec{m}(fi,:)', v1rk_spec{m}(fi,:)', 'type','Spearman');
+            mua_rho(m,fi,2) = corr(s1mua_rate{m}, v1rk_spec{m}(fi,:)', 'type','Spearman');
+        end
+    end
+    clear chrate chspec P Y Y0
+
+    %across animals, per frequency: mean Fisher z (back to rho)
+    muaz = atanh(min(max(mua_rho, -0.999, 'includenan'), 0.999, 'includenan')); %Fisher z (clipped so rho = +-1 stays finite; 'includenan' keeps an animal without data NaN)
+    mua_n = reshape(sum(isnan(muaz) == false, 1), tc_nf, nmm); % [tc_f x measures] animals
+    mua_meanrho = reshape(tanh(mean(muaz, 1, 'omitnan')), tc_nf, nmm); % [tc_f x measures]
+    muause = find(all(isnan(mua_rho(:,:,1)),2) == false)'; %animals with a real rho
+
+    %the stim-free null (needs do_null = 1: the whole trial loaded + the power null's fake onsets)
+    mua_hasnull = do_null == 1 && isempty(muause) == false;
+    if mua_hasnull == true
+        if exist('bidx','var') == false
+            error('The S1 MUA null needs the fake onsets of the power null: run the stim-free null section (do_null = 1, do_tc = 1) first')
+        end
+        disp('S1 MUA vs V1: stim-free null of the per-frequency correlation')
+        rng(rng_seed) %the same null on a re-run
+        muan_rho = nan(nmice, tc_nf, nmm, null_iter); % [animals x tc_f x measures x iterations] Spearman of the fake trials
+        muan_p = nan(nmice, tc_nf, nmm); % [animals x tc_f x measures] one-sided p of the real rho vs its own null
+        for m = muause
+            ntr = ntrials(m);
+
+            %V1: the spectra of every stim-free window (wst), then each fake onset's change and baseline (as the S1 LFP null)
+            nchv = size(lfp_raw{m},3);
+            PL = zeros(tc_nf,nchv,ntr,nw,'single'); % [freqs x channels x trials x windows] uV^2/Hz
+            for ch = 1:nchv
+                for iw = 1:nw
+                    Y0 = double(lfp_raw{m}(:, t_lfp >= wst(iw) & t_lfp < wst(iw) + tc_win_ms, ch))'; % [window samples x trials] uV
+                    Y0 = Y0 - mean(Y0,1); %each trial's own mean out
+                    P = zeros(tc_nfft/2+1, ntr);
+                    for j = 1:tc_ntap
+                        Y = fft(Y0 .* tc_tapers(:,j), tc_nfft);
+                        P = P + abs(Y(1:tc_nfft/2+1,:)).^2;
+                    end
+                    P = P / tc_ntap / fs; %one-sided power spectral density, uV^2/Hz
+                    P(2:end-1,:) = 2*P(2:end-1,:);
+                    PL(:,ch,:,iw) = reshape(P(tc_fkeep,:), tc_nf, 1, ntr);
+                end
+            end
+            B = zeros(tc_nf,nchv,ntr,nt0,'single'); %each fake onset's baseline
+            N = zeros(tc_nf,nchv,ntr,nt0,'single'); %and its post windows minus that baseline
+            for v = 1:nt0
+                B(:,:,:,v) = median(PL(:,:,:,bidx(v,:)),4);
+                N(:,:,:,v) = mean(PL(:,:,:,pidx(v,:)),4) - B(:,:,:,v);
+            end
+            v1base = reshape(B, tc_nf*nchv, ntr*nt0); % [(freqs*channels) x (trials*fake onsets)], column = trial + (onset-1)*trials
+            v1num = reshape(N, tc_nf*nchv, ntr*nt0);
+            clear B N
+
+            %S1 MUA: the rate spectra of every stim-free window, each fake onset's mean over its post windows, and its rate
+            %over the post stretch shifted the same way (no baseline)
+            nchs = size(mua_s1{m},3);
+            PL = zeros(tc_nf,nchs,ntr,nw,'single'); % [freqs x channels x trials x windows] (spikes/s)^2/Hz
+            for ch = 1:nchs
+                for iw = 1:nw
+                    Y0 = 1000 * double(mua_s1{m}(:, t_lfp >= wst(iw) & t_lfp < wst(iw) + tc_win_ms, ch))'; % [window samples x trials] spikes/s
+                    Y0 = Y0 - mean(Y0,1);
+                    P = zeros(tc_nfft/2+1, ntr);
+                    for j = 1:tc_ntap
+                        Y = fft(Y0 .* tc_tapers(:,j), tc_nfft);
+                        P = P + abs(Y(1:tc_nfft/2+1,:)).^2;
+                    end
+                    P = P / tc_ntap / fs;
+                    P(2:end-1,:) = 2*P(2:end-1,:);
+                    PL(:,ch,:,iw) = reshape(P(tc_fkeep,:), tc_nf, 1, ntr);
+                end
+            end
+            S = zeros(tc_nf,nchs,ntr,nt0,'single'); %each fake onset's post spectrum
+            R = zeros(nchs,ntr,nt0,'single'); %and its rate, spikes/s
+            for v = 1:nt0
+                S(:,:,:,v) = mean(PL(:,:,:,pidx(v,:)),4);
+                fakeidx = t_lfp >= mua_rate_ms(1) + t0s(v) & t_lfp < mua_rate_ms(2) + t0s(v); %the post stretch at this fake onset
+                R(:,:,v) = reshape(sum(mua_s1{m}(:,fakeidx,:),2,'double'), ntr, nchs)' / (diff(mua_rate_ms)/1000);
+            end
+            s1spec = reshape(S, tc_nf*nchs, ntr*nt0); %same columns as v1num
+            s1rate = reshape(R, nchs, ntr*nt0);
+            clear PL S R P Y Y0
+
+            %the draws: each trial a random fake onset (the same for S1 and V1), the real steps, Spearman per frequency
+            for it = 1:null_iter
+                pick = randi(nt0, ntr, 1); %each trial's fake onset
+                cols = (1:ntr)' + (pick-1)*ntr; %its column in v1num / s1spec / s1rate
+
+                %V1: % change as tc_trdlin, median over channels, ranks of the trials per frequency
+                pct = 100 * v1num(:,cols) ./ median(v1base(:,cols),2); % [(freqs*channels) x trials]
+                spec = reshape(median(reshape(pct, tc_nf, nchv, ntr),2), tc_nf, ntr); % [freqs x trials]
+                rv = tiedrank(double(spec')); % [trials x freqs]
+                rv = rv - mean(rv,1);
+
+                %S1: the rate spectrum and the rate, median over channels, ranks of the trials
+                spec = reshape(median(reshape(s1spec(:,cols), tc_nf, nchs, ntr),2), tc_nf, ntr);
+                rs = tiedrank(double(spec'));
+                rs = rs - mean(rs,1);
+                rr = tiedrank(double(median(s1rate(:,cols),1)')); % [trials x 1]
+                rr = rr - mean(rr);
+
+                %Pearson of the ranks = Spearman (a constant S1, e.g. no spikes at all, gives NaN like corr)
+                muan_rho(m,:,1,it) = sum(rs.*rv,1) ./ sqrt(sum(rs.^2,1) .* sum(rv.^2,1));
+                muan_rho(m,:,2,it) = sum(rr.*rv,1) ./ sqrt(sum(rr.^2) .* sum(rv.^2,1));
+            end
+            ndraw = sum(isnan(muan_rho(m,:,:,:)) == false, 4); % [1 x tc_f x measures] draws with a rho
+            pm = (1 + sum(muan_rho(m,:,:,:) >= mua_rho(m,:,:), 4)) ./ (ndraw + 1); %one-sided
+            pm(isnan(mua_rho(m,:,:))) = NaN; %no real rho, no p
+            muan_p(m,:,:) = pm;
+        end
+        clear v1num v1base s1spec s1rate pct spec rv rs rr
+
+        %across animals, draw by draw: the real mean Fisher z vs each draw's mean Fisher z over the same animals
+        muan_obs = reshape(mean(muaz, 1, 'omitnan'), tc_nf, nmm); % [tc_f x measures] z, the real mean
+        muan_popnull = reshape(mean(atanh(min(max(muan_rho(muause,:,:,:), -0.999, 'includenan'), 0.999, 'includenan')), 1, 'omitnan'), ...
+            tc_nf, nmm, null_iter); % [tc_f x measures x iterations] z
+        muan_mid = median(muan_popnull, 3, 'omitnan'); % [tc_f x measures] z, the null median
+        muan_ppop = (1 + sum(muan_popnull >= muan_obs, 3)) ./ (1 + sum(isnan(muan_popnull) == false, 3)); % [tc_f x measures] one-sided, uncorrected
+        muan_thr = nan(1,nmm); %z above the null median, corrected over frequencies (max statistic)
+        muan_sig = false(tc_nf,nmm); % [tc_f x measures] real rho above the null, corrected
+        for k = 1:nmm
+            muan_thr(k) = prctile(max(reshape(muan_popnull(:,k,:), tc_nf, null_iter) - muan_mid(:,k), [], 1), 100*(1 - null_alpha));
+            muan_sig(:,k) = muan_obs(:,k) - muan_mid(:,k) > muan_thr(k);
+        end
+    end
+    elapsed_time = toc;
+    fprintf('S1 MUA vs V1 execution time: %.2f seconds\n', elapsed_time);
+end
+
+
+%% Data Visualization: S1 MUA vs V1 per frequency
+
+%figure 1, rho vs frequency, top: the S1 MUA rate spectrum, bottom: the S1 MUA rate (one value per trial, against V1
+%at each frequency). Each animal thin, the mean over animals bold, on top of the stim-free null of that mean (grey:
+%median and 2.5-97.5 percentile band); red marks = frequencies above the null, corrected over frequencies
+%figure 2, one panel per animal (slider, or the left / right arrow keys): its real rho vs its own stim-free null, the
+%same two rows (only needs the section above)
+if do_s1mua == 1
+    if color_animals == 1
+        anicols = lines(nmice); %one colour per animal
+    else
+        anicols = repmat([0.5 0.5 0.5],nmice,1);
+    end
+    nullcol = [0.85 0.85 0.85]; %the null band
+    sigcol = [0.85 0.1 0.1]; %the significance marks
+    if mua_hasnull == true
+        muatest = "null = the same steps on stim-free fake trials (one random fake onset per trial, the same for S1 and V1), " + ...
+            null_iter + " draws; one-sided (stim > stim-free), max-statistic corrected over frequencies";
+    else
+        muatest = "no stim-free null (do_null = 0): descriptive only, S1 and V1 also co-vary without a stimulus";
+    end
+
+    %--- figure 1: across animals ---
+    muafig = figure();
+    set(muafig, 'Position', get(0, 'Screensize'));
+    for k = 1:nmm
+        subplot(nmm,1,k)
+        hold on
+        if mua_hasnull == true
+            pn = reshape(muan_popnull(:,k,:), tc_nf, null_iter); % [tc_f x iterations] z
+            patch([tc_f; flipud(tc_f)], tanh([prctile(pn,2.5,2); flipud(prctile(pn,97.5,2))]), nullcol, 'EdgeColor','none', ...
+                'DisplayName',"null 95% (stim-free, " + null_iter + " draws)")
+            plot(tc_f, tanh(muan_mid(:,k)), '-', 'Color',[0.5 0.5 0.5], 'LineWidth',1.5, 'DisplayName','null median')
+        end
+        for m = 1:nmice
+            if all(isnan(mua_rho(m,:,k))) == false
+                plot(tc_f, mua_rho(m,:,k), '-', 'Color',anicols(m,:), 'LineWidth',0.75, 'DisplayName',mice(m))
+            end
+        end
+        plot(tc_f, mua_meanrho(:,k), 'k-', 'LineWidth',2.5, 'DisplayName','mean (Fisher z)')
+        if mua_hasnull == true
+            plot(tc_f(muan_sig(:,k)), -0.95*ones(nnz(muan_sig(:,k)),1), 's', 'Color',sigcol, 'MarkerFaceColor',sigcol, ...
+                'MarkerSize',6, 'DisplayName',"above the null (corrected, alpha = " + null_alpha + ")")
+        end
+        yline(0, 'k', 'HandleVisibility','off')
+        hold off
+        xlim([tc_f(1) tc_f(end)])
+        ylim([-1 1])
+        xlabel('Hz')
+        ylabel('Spearman rho across trials')
+        legend('Location','eastoutside', 'Interpreter','none')
+        title(mua_names(k) + " (" + mua_rate_ms(1) + "-" + mua_rate_ms(2) + " ms, no baseline) vs V1 " + ...
+            null_post_ms(1) + "-" + null_post_ms(2) + " ms % change, " + max(mua_n(:,k)) + " animals, mean via Fisher z", 'FontSize',9)
+    end
+    sgtitle(muatest, 'FontSize',9)
+    drawnow
+
+    %--- figure 2: each animal vs its own null ---
+    if mua_hasnull == true
+        muanfig = figure('WindowKeyPressFcn',@animalslider_keypress); %left / right arrow keys step the slider
+        set(muanfig, 'Position', get(0, 'Screensize'));
+        for a = 1:numel(muause)
+            m = muause(a);
+            pan = uipanel(muanfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+                'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
+            for k = 1:nmm
+                rn = reshape(muan_rho(m,:,k,:), tc_nf, null_iter); % [tc_f x iterations] this animal's null rho
+                ax = subplot(nmm,1,k, 'Parent',pan);
+                hold(ax,'on')
+                patch(ax, [tc_f; flipud(tc_f)], [prctile(rn,2.5,2); flipud(prctile(rn,97.5,2))], nullcol, 'EdgeColor','none', ...
+                    'DisplayName','null 95%')
+                plot(ax, tc_f, median(rn,2,'omitnan'), '-', 'Color',[0.5 0.5 0.5], 'LineWidth',1.5, 'DisplayName','null median')
+                plot(ax, tc_f, mua_rho(m,:,k), 'k-', 'LineWidth',2, 'DisplayName','real trials')
+                sigan = muan_p(m,:,k)' < 0.05;
+                plot(ax, tc_f(sigan), -0.95*ones(nnz(sigan),1), 's', 'Color',sigcol, 'MarkerFaceColor',sigcol, ...
+                    'MarkerSize',5, 'DisplayName','p < 0.05 (one-sided, uncorrected)')
+                yline(ax, 0, 'k', 'HandleVisibility','off')
+                hold(ax,'off')
+                xlim(ax, [tc_f(1) tc_f(end)])
+                ylim(ax, [-1 1])
+                xlabel(ax, 'Hz')
+                ylabel(ax, 'Spearman rho across trials')
+                legend(ax, 'Location','eastoutside')
+                title(ax, char(mua_names(k) + " vs V1 % change: real rho vs its stim-free null"), 'FontSize',9)
+            end
+            sgtitle(pan, mice(m) + ": " + ntrials(m) + " trials, S1 shank " + mua_s1shank(m) + " (peak " + mua_s1_label + ", " + size(mua_s1{m},3) + " channels, median rate " + ...
+                compose("%.1f", mua_ratemed(m)) + " spikes/s), " + null_iter + " draws, each trial one of " + nt0 + ...
+                " fake onsets (the same for S1 and V1)", 'Interpreter','none', 'FontSize',9)
+        end
+
+        %the slider (finds the panels by their Tag, so it still works in the saved figure)
+        npan = numel(muause);
+        if npan > 1
+            uicontrol(muanfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+                'String','animal:', 'HorizontalAlignment','right')
+            uicontrol(muanfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
+                'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
+                num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
+        end
+        drawnow
+    end
+
+    if plotsave == 1
+        if isfolder([save_directory '\Figures_StochResMulti']) == false
+            mkdir([save_directory '\Figures_StochResMulti'])
+        end
+        savefig(muafig,[save_directory '\Figures_StochResMulti\S1muaV1_perfreq_corr'],'compact')
+        if mua_hasnull == true
+            savefig(muanfig,[save_directory '\Figures_StochResMulti\S1muaV1_perfreq_corr_null_peranimal'],'compact')
+        end
+    end
+
+    %the S1 MUA part of the report: how much S1 spikes in the post stretch, and where S1 and V1 go together
+    report_mua = strings(0,1);
+    report_mua(end+1) = "S1 MUA vs V1 per-frequency trial correlation (S1: rate + rate spectrum, " + mua_rate_ms(1) + "-" + ...
+        mua_rate_ms(2) + " ms, no baseline, median over the channels of the peak " + mua_s1_label + " shank; V1: " + null_post_ms(1) + "-" + null_post_ms(2) + ...
+        " ms % change; Spearman, mean via Fisher z):";
+    for m = 1:nmice
+        if isnan(mua_ratemed(m)) == false
+            report_mua(end+1) = "   " + mice(m) + ": S1 shank " + mua_s1shank(m) + ", " + size(mua_s1{m},3) + " channels, median S1 rate " + ...
+                compose("%.1f", mua_ratemed(m)) + " spikes/s, " + compose("%.0f", 100*mua_zero(m)) + "% of trials at 0"; %#ok<SAGROW>
+        end
+    end
+    if mua_hasnull == true
+        report_mua(end+1) = "   vs the stim-free null: " + null_iter + " draws, " + nt0 + " fake onsets per trial, " + ...
+            "one-sided, max-statistic corrected over frequencies";
+        for k = 1:nmm
+            if any(muan_sig(:,k))
+                report_mua(end+1) = "   " + mua_names(k) + ": above the null at " + strjoin(compose("%.1f Hz (rho %.2f, null %.2f)", ...
+                    [tc_f(muan_sig(:,k)) tanh(muan_obs(muan_sig(:,k),k)) tanh(muan_mid(muan_sig(:,k),k))]), ", "); %#ok<SAGROW>
+            else
+                report_mua(end+1) = "   " + mua_names(k) + ": no frequency above the null (corrected)"; %#ok<SAGROW>
+            end
+            for m = muause
+                report_mua(end+1) = "      " + mice(m) + ": " + nnz(muan_p(m,:,k) < 0.05) + " of " + tc_nf + ...
+                    " frequencies with p < 0.05 vs its own null (uncorrected)"; %#ok<SAGROW>
+            end
+        end
+    else
+        report_mua(end+1) = "   no stim-free null (do_null = 0): descriptive only, S1 and V1 also co-vary without a stimulus";
+    end
+    disp(join(report_mua, newline))
 end
 
 
