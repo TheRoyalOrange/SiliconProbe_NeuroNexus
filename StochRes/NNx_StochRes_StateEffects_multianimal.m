@@ -47,7 +47,8 @@
 %   axes, as the whisker script's stacked trials (more spread out, thicker lines; the same spacing and y range in every
 %   file, so they compare). Probe 2 channel = its kept channel
 %   with the most negative trial-mean peak over the animal's files (or set by hand, stk_p2ch); reloads every file.
-%   Press s on it to sort the trials by RMSsum (stk_sort_resp), biggest on top; s again = recording order.
+%   Press s on it to sort the trials by RMSsum (stk_sort_resp), biggest on top; s again = recording order. i / o step
+%   the spacing through stk_spacings (100-500 uV), every file at once.
 %   Last, the S1 state part (settings at the top of its first section): is the state in S1 too? Reloads every file,
 %   each kept S1 channel's (ProbeMaps{s1_prb}) multitaper pre_ms spectrum per trial, then you pick the S1 shanks by eye
 %   (probe-layout trial means of the s1_pick_con = lightwhisker trials only, inputdlg + questdlg as the
@@ -2165,8 +2166,9 @@ disp(['saved: ' save_directory '\StochRes_multi\' fname '.mat'])
 stk_hz = [3 80]; %Hz, bandpass for the plotted trials (zero-phase Butterworth)
 stk_plot_ms = [-500 1500]; %ms, stretch shown
 stk_pad_ms = 1000; %ms of data on each side of the shown stretch, for the filter to settle
-stk_spacing_uv = []; %uV between stacked trials, the same in every file; [] = stk_spread x the median trial SD over all files (auto)
+stk_spacing_uv = []; %uV between stacked trials to start at (the nearest of stk_spacings); [] = stk_spread x the median trial SD over all files (auto)
 stk_spread = 6; %auto spacing, x the median trial SD (the whisker script uses 4)
+stk_spacings = [100 200 300 400 500]; %uV, the spacings the i / o keys step through
 stk_lw = 0.9; %line width (the whisker script uses 0.5)
 stk_p2 = 2; %probe index of the 2nd trace (S1 = ProbeMaps{2} for now, not picked by its Areas name)
 stk_p2_peak_ms = [0 200]; %ms, window of the trial-mean negative peak that picks the probe 2 channel
@@ -2275,6 +2277,8 @@ if isempty(stk_spacing_uv) == true
 else
     spacing = stk_spacing_uv;
 end
+[~,spi] = min(abs(stk_spacings - spacing)); %start at the nearest of the i / o key options
+spacing = stk_spacings(spi);
 maxtr = max(ntrials(stkfiles)); %the most trials of any file, sets every panel's y range
 
 %one panel per file: every trial at its own height (line UserData 1 = V1, 2 = probe 2, for the view slider)
@@ -2346,7 +2350,7 @@ for a = 1:numel(stkfiles)
     ylabel(ax, tk.ylabels{1})
     legend(ax, hleg, legtxt, 'Location','northeastoutside')
     title(ax, {char(fname + " (" + filesused(file,2) + "): all " + ntr + " trials, " + stk_hz(1) + "-" + stk_hz(2) + ...
-        " Hz bandpass, " + compose("%.0f",spacing) + " uV apart (every file)"), ...
+        " Hz bandpass"), ...
         char("V1 (black): ch" + v1ch(m) + ", shank " + v1shank(m) + " (highest " + v1_label + " score), kept channel " + ...
         v1_row + " from the top   |   " + p2txt)}, 'Interpreter','none')
 end
@@ -2373,7 +2377,12 @@ uicontrol(stkfig, 'Style','slider', 'Units','normalized', 'Position',[0.71 0.01 
 %the trial order, switched with the s key (UserData 0 = recording order, 1 = sorted)
 uicontrol(stkfig, 'Style','text', 'Units','normalized', 'Position',[0.915 0.005 0.08 0.04], 'Tag','sortlabel', ...
     'UserData',0, 'String','order: recording (s = sort)', 'HorizontalAlignment','left')
-set(stkfig, 'WindowKeyPressFcn',@fileslider_keypress) %left / right = file, up / down = view, s = sort, no click on the bars needed
+
+%the spacing, top left, stepped by the i / o keys (UserData: the options, the current one, the unit)
+uicontrol(stkfig, 'Style','text', 'Units','normalized', 'Position',[0.005 0.96 0.2 0.03], 'Tag','spacinglabel', ...
+    'UserData',struct('opts',stk_spacings, 'i',spi, 'unit','uV'), 'HorizontalAlignment','left', ...
+    'String',"spacing: " + spacing + " uV, every file (i / o = more / less)")
+set(stkfig, 'WindowKeyPressFcn',@fileslider_keypress) %left / right = file, up / down = view, s = sort, i / o = spacing, no click on the bars needed
 drawnow
 
 if plotsave == 1
@@ -2963,8 +2972,42 @@ end
 function fileslider_keypress(fig,evt)
 %keys for the slider figures, no need to click a slider bar first: left / right = previous / next file (or animal) on
 %the 'fileslider', up / down = the 'viewslider' if the figure has one (the scatter: which response measure; the stacked
-%trials: V1 / probe 2 / both). s = the stacked trials only: recording order <-> sorted by the response
+%trials: V1 / probe 2 / both). s = the stacked trials only: recording order <-> sorted by the response. i / o = the
+%stacked trials only: next bigger / smaller spacing of the 'spacinglabel' options, every file at once
 switch evt.Key
+    case {'i','o'}
+        lab = findobj(fig,'Tag','spacinglabel');
+        if isempty(lab) == true
+            return %not the stacked-trials figure
+        end
+        sp = lab.UserData;
+        newi = min(max(sp.i + 1 - 2*strcmp(evt.Key,'o'), 1), numel(sp.opts)); %i = +1, o = -1, stops at the ends
+        if newi == sp.i
+            return
+        end
+        r = sp.opts(newi) / sp.opts(sp.i); %every height scales by this
+        now_s = findobj(fig,'Tag','sortlabel').UserData; %0 = recording order, 1 = sorted
+        %move every trace from its current height to the new one, and scale both its stored heights
+        %(UserData = [probe, recording height, sorted height])
+        lns = findobj(fig,'Tag','stkline');
+        for k = 1:numel(lns)
+            u = lns(k).UserData;
+            lns(k).YData = lns(k).YData + u(2 + now_s)*(r-1);
+            lns(k).UserData(2:3) = u(2:3)*r;
+        end
+        %and every panel's y range and trial labels, both orders' tick places (the labels stay)
+        axs = findobj(fig,'Tag','stkax');
+        for k = 1:numel(axs)
+            ylim(axs(k), ylim(axs(k))*r)
+            tk = axs(k).UserData;
+            tk.ticks = {tk.ticks{1}*r, tk.ticks{2}*r};
+            axs(k).UserData = tk;
+            yticks(axs(k), tk.ticks{1 + now_s})
+        end
+        sp.i = newi;
+        lab.UserData = sp;
+        lab.String = "spacing: " + sp.opts(newi) + " " + sp.unit + ", every file (i / o = more / less)";
+        return
     case 's'
         lab = findobj(fig,'Tag','sortlabel');
         if isempty(lab) == true

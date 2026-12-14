@@ -49,7 +49,8 @@
 %   rk_pkch (cell, 1 x units) [rk_npkch x 1] - raw IDs of the S1 channels with the most negative trial-mean peak
 %   stk_v1ch, stk_s1ch (double, units x 1) - the V1 / S1 channel each unit shows in the stacked trials;
 %     stk_v1tr, stk_s1tr (cell, 1 x units) [shown samples x trials] uV, the bandpassed trials shown ([] = left out);
-%     spacing (double) - uV between stacked trials, the same for every unit
+%     spacing (double) - uV between stacked trials the figure opened with, the same for every unit (the nearest of
+%     stk_spacings; the i / o keys change it on the figure only)
 %   report, run_notes (string) - the post-run report
 %
 % Dependencies: NNx_BaseAnalysis.m (LFP files), NNx_editProbeInfo_* (ProbeInfo), NNx_TrialRemove_Conditional.m
@@ -1681,13 +1682,15 @@ end
 %  S1 = the picked-shank channel with the most negative trial-mean peak in rk_peak_ms (rk_pkch{u}(1), S1 metrics section)
 %one slider steps through the animals, a 2nd one shows V1, probe 2 (S1) or both on the same axes (same spacing, so a
 %trial's two traces sit at the same height). Every unit (animal x condition) has the same spacing and the same y range
-%(room for the unit with the most trials), so a uV is the same height in all of them and they compare. Needs the S1
-%sections (loading, shank pick, metrics) run first
+%(room for the unit with the most trials), so a uV is the same height in all of them and they compare. Keys: left /
+%right = unit, up / down = view, i / o = bigger / smaller spacing (steps through stk_spacings, every panel at once).
+%Needs the S1 sections (loading, shank pick, metrics) run first
 
 %settings for this section only
 stk_hz = [3 80]; %Hz, bandpass for the plotted trials (zero-phase Butterworth)
 stk_plot_ms = [-500 1500]; %ms, stretch shown
-stk_spacing_uv = []; %uV between stacked trials, the same for every unit; [] = 4 x the median trial SD over all units (auto)
+stk_spacing_uv = []; %uV between stacked trials to start at (the nearest of stk_spacings); [] = 4 x the median trial SD over all units (auto)
+stk_spacings = [100 200 300 400 500]; %uV, the spacings the i / o keys step through
 % stk_v1_label = "Light"; %commented out: whisker-only experiment, so the V1 shank is picked by its whisker score, not light
 stk_v1_label = "Whisker"; %ShankLabels score: the V1 shank with the highest one ("Whisker", "Light" or "LightWhisker")
 stk_v1_row = 2; %its 2nd kept channel from the top
@@ -1776,8 +1779,10 @@ if isempty(stk_spacing_uv) == true
 else
     spacing = stk_spacing_uv;
 end
+[~,spi] = min(abs(stk_spacings - spacing)); %start at the nearest of the i / o key options
+spacing = stk_spacings(spi);
 
-%one panel per unit, every trial at its own height (trial 1 at the top; UserData 1 = V1, 2 = S1, for the view slider)
+%one panel per unit, every trial at its own height (trial 1 at the top)
 stkfig = figure();
 set(stkfig, 'Position', get(0, 'Screensize'));
 for a = 1:numel(stkuse)
@@ -1787,10 +1792,15 @@ for a = 1:numel(stkuse)
 
     pan = uipanel(stkfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
         'Tag','stkpanel', 'UserData',a, 'Visible', a == 1);
-    ax = axes(pan); %#ok<LAXES> a new axes in each panel
+    ax = axes(pan, 'Tag','stkax'); %a new axes in each panel
     hold(ax,'on')
-    hv = plot(ax, t_stk, stk_v1tr{u} + offs, 'k-', 'LineWidth',0.5, 'Tag','stkline', 'UserData',1);
-    hs = plot(ax, t_stk, stk_s1tr{u} + offs, 'r-', 'LineWidth',0.5, 'Tag','stkline', 'UserData',2);
+    hv = plot(ax, t_stk, stk_v1tr{u} + offs, 'k-', 'LineWidth',0.5, 'Tag','stkline');
+    hs = plot(ax, t_stk, stk_s1tr{u} + offs, 'r-', 'LineWidth',0.5, 'Tag','stkline');
+    %each line remembers [probe (1 = V1, 2 = S1, for the view slider), its height (for the i / o keys)]
+    for tr = 1:ntr
+        hv(tr).UserData = [1 offs(tr)];
+        hs(tr).UserData = [2 offs(tr)];
+    end
     xline(ax, 0, 'b', 'LineWidth',1) %stim onset
     hold(ax,'off')
     xlim(ax, stk_plot_ms)
@@ -1801,8 +1811,7 @@ for a = 1:numel(stkuse)
     xlabel(ax, 'ms')
     ylabel(ax, 'trial (row of lfp\_raw / lfp\_s1)')
     legend(ax, [hv(1) hs(1)], ["V1 ch" + stk_v1ch(u), "S1 ch" + stk_s1ch(u)], 'Location','northeastoutside')
-    title(ax, {char(ulab(u) + ": all " + ntr + " trials, " + stk_hz(1) + "-" + stk_hz(2) + " Hz bandpass, " + ...
-        compose("%.0f",spacing) + " uV apart (every unit)"), ...
+    title(ax, {char(ulab(u) + ": all " + ntr + " trials, " + stk_hz(1) + "-" + stk_hz(2) + " Hz bandpass"), ...
         char("V1 (black): ch" + stk_v1ch(u) + ", shank " + stk_v1shank(u) + " (highest " + stk_v1_label + " score), kept channel " + ...
         stk_v1_row + " from the top   |   S1 (red): ch" + stk_s1ch(u) + ", shank " + stk_s1shank(u) + ...
         " (most negative trial-mean peak, " + rk_peak_ms(1) + "-" + rk_peak_ms(2) + " ms)")}, 'Interpreter','none')
@@ -1825,8 +1834,13 @@ uicontrol(stkfig, 'Style','text', 'Units','normalized', 'Position',[0.5 0.008 0.
 uicontrol(stkfig, 'Style','slider', 'Units','normalized', 'Position',[0.71 0.01 0.2 0.03], ...
     'Min',1, 'Max',3, 'Value',3, 'SliderStep',[0.5 0.5], 'Tag','viewslider', ...
     'Callback', @(src,evt) set(findobj(src.Parent,'Tag','stkline'), {'Visible'}, ...
-    num2cell(cell2mat(get(findobj(src.Parent,'Tag','stkline'),'UserData')) ~= 3 - round(src.Value))));
-set(stkfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right = animal, up / down = view, no click on the bars needed
+    num2cell(cellfun(@(u) u(1), get(findobj(src.Parent,'Tag','stkline'),'UserData')) ~= 3 - round(src.Value))));
+
+%the spacing, top left, stepped by the i / o keys (UserData: the options, the current one, the unit)
+uicontrol(stkfig, 'Style','text', 'Units','normalized', 'Position',[0.005 0.96 0.2 0.03], 'Tag','spacinglabel', ...
+    'UserData',struct('opts',stk_spacings, 'i',spi, 'unit','uV'), 'HorizontalAlignment','left', ...
+    'String',"spacing: " + spacing + " uV, every panel (i / o = more / less)")
+set(stkfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right = animal, up / down = view, i / o = spacing, no click on the bars needed
 drawnow
 
 if plotsave == 1
@@ -3946,8 +3960,37 @@ disp(join(report, newline))
 
 function animalslider_keypress(fig,evt)
 %keys for the slider figures, no need to click a slider bar first: left / right = previous / next animal (the
-%'animalslider'), up / down = the 'viewslider' if the figure has one (stacked trials: V1 / probe 2 / both)
+%'animalslider'), up / down = the 'viewslider' if the figure has one (stacked trials: V1 / probe 2 / both).
+%i / o = the stacked trials only: next bigger / smaller spacing of the 'spacinglabel' options, every panel at once
 switch evt.Key
+    case {'i','o'}
+        lab = findobj(fig,'Tag','spacinglabel');
+        if isempty(lab) == true
+            return %not the stacked-trials figure
+        end
+        sp = lab.UserData;
+        newi = min(max(sp.i + 1 - 2*strcmp(evt.Key,'o'), 1), numel(sp.opts)); %i = +1, o = -1, stops at the ends
+        if newi == sp.i
+            return
+        end
+        r = sp.opts(newi) / sp.opts(sp.i); %every height scales by this
+        %move every trace from its old height to its new one (UserData = [probe, height])
+        lns = findobj(fig,'Tag','stkline');
+        for k = 1:numel(lns)
+            u = lns(k).UserData;
+            lns(k).YData = lns(k).YData + u(2)*(r-1);
+            lns(k).UserData(2) = u(2)*r;
+        end
+        %and every panel's y range and trial labels (the labels stay, their places scale)
+        axs = findobj(fig,'Tag','stkax');
+        for k = 1:numel(axs)
+            ylim(axs(k), ylim(axs(k))*r)
+            yticks(axs(k), yticks(axs(k))*r)
+        end
+        sp.i = newi;
+        lab.UserData = sp;
+        lab.String = "spacing: " + sp.opts(newi) + " " + sp.unit + ", every panel (i / o = more / less)";
+        return
     case 'rightarrow'
         tag = 'animalslider';
         step = 1;
