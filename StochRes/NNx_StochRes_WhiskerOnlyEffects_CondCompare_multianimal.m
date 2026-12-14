@@ -47,7 +47,9 @@
 %   s1_shanks (cell, 1 x units) - picked S1 shanks (one pick per animal, the same in both its units);
 %     s1_use (cell, 1 x units) [S1 channels x 1] logical - chanlist_s1 channels on those shanks
 %   rk_pkch (cell, 1 x units) [rk_npkch x 1] - raw IDs of the S1 channels with the most negative trial-mean peak
-%   stk_v1ch, stk_s1ch (double, units x 1) - the V1 / S1 channel each unit shows in the stacked trials
+%   stk_v1ch, stk_s1ch (double, units x 1) - the V1 / S1 channel each unit shows in the stacked trials;
+%     stk_v1tr, stk_s1tr (cell, 1 x units) [shown samples x trials] uV, the bandpassed trials shown ([] = left out);
+%     spacing (double) - uV between stacked trials, the same for every unit
 %   report, run_notes (string) - the post-run report
 %
 % Dependencies: NNx_BaseAnalysis.m (LFP files), NNx_editProbeInfo_* (ProbeInfo), NNx_TrialRemove_Conditional.m
@@ -1670,7 +1672,7 @@ end
 
 
 
-%% Data Visualization: every trial stacked, V1 (Light shank, 2nd channel) vs S1 (biggest negative peak)
+%% Data Visualization: every trial stacked, V1 (Whisker shank, 2nd channel) vs S1 (biggest negative peak)
 
 %every good trial of one animal, each a fixed distance below the last (trial 1 at the top, recording order = rows of
 %lfp_raw / lfp_s1, the same trial numbers as rk_order), bandpassed. Two channels:
@@ -1678,13 +1680,16 @@ end
 %       (the same rule as NNx_StochRes_MUA_singleanimal.m)
 %  S1 = the picked-shank channel with the most negative trial-mean peak in rk_peak_ms (rk_pkch{u}(1), S1 metrics section)
 %one slider steps through the animals, a 2nd one shows V1, probe 2 (S1) or both on the same axes (same spacing, so a
-%trial's two traces sit at the same height). Needs the S1 sections (loading, shank pick, metrics) run first
+%trial's two traces sit at the same height). Every unit (animal x condition) has the same spacing and the same y range
+%(room for the unit with the most trials), so a uV is the same height in all of them and they compare. Needs the S1
+%sections (loading, shank pick, metrics) run first
 
 %settings for this section only
 stk_hz = [3 80]; %Hz, bandpass for the plotted trials (zero-phase Butterworth)
 stk_plot_ms = [-500 1500]; %ms, stretch shown
-stk_spacing_uv = []; %uV between stacked trials; [] = 4 x the median trial SD of each animal (auto)
-stk_v1_label = "Light"; %ShankLabels score: the V1 shank with the highest one
+stk_spacing_uv = []; %uV between stacked trials, the same for every unit; [] = 4 x the median trial SD over all units (auto)
+% stk_v1_label = "Light"; %commented out: whisker-only experiment, so the V1 shank is picked by its whisker score, not light
+stk_v1_label = "Whisker"; %ShankLabels score: the V1 shank with the highest one ("Whisker", "Light" or "LightWhisker")
 stk_v1_row = 2; %its 2nd kept channel from the top
 
 if exist('rk_pkch','var') == false || exist('lfp_s1','var') == false
@@ -1699,13 +1704,15 @@ disp('Stacked trials: stacking every trial like pancakes')
 stkidx = find(t_lfp >= stk_plot_ms(1) & t_lfp <= stk_plot_ms(2)); %samples shown
 t_stk = t_lfp(stkidx); %ms
 
-%one panel per animal: pick its two channels, filter their trials, stack them
+%each unit: pick its two channels and filter their trials (all units first, so they can share one spacing)
 stk_v1ch = nan(nunit,1); %raw channel ID shown per animal (NaN = animal left out)
 stk_s1ch = nan(nunit,1);
+stk_v1shank = nan(nunit,1); %their shanks, for the titles
+stk_s1shank = nan(nunit,1);
+stk_v1tr = cell(1,nunit); %{units} [shown samples x trials] uV, bandpassed V1 channel
+stk_s1tr = cell(1,nunit); %{units} [shown samples x trials] uV, bandpassed S1 channel
 stk_notes = strings(0,1); %animals left out and why (for the report)
 stkuse = []; %animals with a panel
-stkfig = figure();
-set(stkfig, 'Position', get(0, 'Screensize'));
 for u = 1:nunit
     ntr = ntrials(u);
     if ntr == 0 || isempty(rk_pkch{u})
@@ -1734,37 +1741,60 @@ for u = 1:nunit
         continue
     end
     stk_v1ch(u) = keptv(stk_v1_row);
+    stk_v1shank(u) = v1shank;
 
     %S1 channel: most negative trial-mean peak of the picked shanks (rk_pkch is sorted most negative first)
     stk_s1ch(u) = rk_pkch{u}(1);
-    s1shank = chshank_s1{u}(chanlist_s1{u} == stk_s1ch(u));
+    stk_s1shank(u) = chshank_s1{u}(chanlist_s1{u} == stk_s1ch(u));
 
     %both channels' trials, bandpassed on the whole stored stretch, then cut to the shown stretch
     v1tr = filtfilt(stk_sos, stk_g, double(lfp_raw{u}(:,:,chanlist{u} == stk_v1ch(u)))'); % [t_lfp samples x trials] uV
     s1tr = filtfilt(stk_sos, stk_g, double(lfp_s1{u}(:,:,chanlist_s1{u} == stk_s1ch(u)))');
-    v1tr = v1tr(stkidx,:); % [shown samples x trials] uV
-    s1tr = s1tr(stkidx,:);
+    stk_v1tr{u} = v1tr(stkidx,:); % [shown samples x trials] uV
+    stk_s1tr{u} = s1tr(stkidx,:);
+    stkuse(end+1) = u; %#ok<SAGROW>
+end
+clear pinfo v1tr s1tr
 
-    %how far apart, and each trial's height (trial 1 at the top)
-    if isempty(stk_spacing_uv) == true
-        spacing = 4*median([std(v1tr,0,1) std(s1tr,0,1)]); %auto: 4 x the typical trial SD (both channels)
-    else
-        spacing = stk_spacing_uv;
-    end
+% %how far apart, and each trial's height (trial 1 at the top)
+% %commented out: worked out per unit, so the units didn't compare. Now one spacing for all of them (below)
+% if isempty(stk_spacing_uv) == true
+%     spacing = 4*median([std(v1tr,0,1) std(s1tr,0,1)]); %auto: 4 x the typical trial SD (both channels)
+% else
+%     spacing = stk_spacing_uv;
+% end
+
+%how far apart, the same for every unit: set by hand, or 4 x the typical trial SD of every unit's trials (both channels)
+sds = [];
+maxtr = 1; %the most trials of any unit, sets every panel's y range
+for u = stkuse
+    sds = [sds std(stk_v1tr{u},0,1) std(stk_s1tr{u},0,1)]; %#ok<AGROW>
+    maxtr = max(maxtr, ntrials(u));
+end
+if isempty(stk_spacing_uv) == true
+    spacing = 4*median(sds); %auto, one value for every unit
+else
+    spacing = stk_spacing_uv;
+end
+
+%one panel per unit, every trial at its own height (trial 1 at the top; UserData 1 = V1, 2 = S1, for the view slider)
+stkfig = figure();
+set(stkfig, 'Position', get(0, 'Screensize'));
+for a = 1:numel(stkuse)
+    u = stkuse(a);
+    ntr = ntrials(u);
     offs = -(0:ntr-1)*spacing; % [1 x trials] uV
 
-    %the panel, then every trial at its own height (UserData 1 = V1, 2 = S1, for the view slider)
-    stkuse(end+1) = u; %#ok<SAGROW>
     pan = uipanel(stkfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
-        'Tag','stkpanel', 'UserData',numel(stkuse), 'Visible', numel(stkuse) == 1);
-    ax = axes(pan);
+        'Tag','stkpanel', 'UserData',a, 'Visible', a == 1);
+    ax = axes(pan); %#ok<LAXES> a new axes in each panel
     hold(ax,'on')
-    hv = plot(ax, t_stk, v1tr + offs, 'k-', 'LineWidth',0.5, 'Tag','stkline', 'UserData',1);
-    hs = plot(ax, t_stk, s1tr + offs, 'r-', 'LineWidth',0.5, 'Tag','stkline', 'UserData',2);
+    hv = plot(ax, t_stk, stk_v1tr{u} + offs, 'k-', 'LineWidth',0.5, 'Tag','stkline', 'UserData',1);
+    hs = plot(ax, t_stk, stk_s1tr{u} + offs, 'r-', 'LineWidth',0.5, 'Tag','stkline', 'UserData',2);
     xline(ax, 0, 'b', 'LineWidth',1) %stim onset
     hold(ax,'off')
     xlim(ax, stk_plot_ms)
-    ylim(ax, [-(ntr-1)*spacing - 2*spacing, 2*spacing])
+    ylim(ax, [-(maxtr-1)*spacing - 2*spacing, 2*spacing]) %the same for every unit, so they compare
     tickstep = max(1, round(ntr/25)); %don't label every trial when there are hundreds
     yticks(ax, fliplr(offs(1:tickstep:ntr))) %yticks has to go low to high
     yticklabels(ax, string(fliplr(1:tickstep:ntr)))
@@ -1772,12 +1802,11 @@ for u = 1:nunit
     ylabel(ax, 'trial (row of lfp\_raw / lfp\_s1)')
     legend(ax, [hv(1) hs(1)], ["V1 ch" + stk_v1ch(u), "S1 ch" + stk_s1ch(u)], 'Location','northeastoutside')
     title(ax, {char(ulab(u) + ": all " + ntr + " trials, " + stk_hz(1) + "-" + stk_hz(2) + " Hz bandpass, " + ...
-        compose("%.0f",spacing) + " uV apart"), ...
-        char("V1 (black): ch" + stk_v1ch(u) + ", shank " + v1shank + " (highest " + stk_v1_label + " score), kept channel " + ...
-        stk_v1_row + " from the top   |   S1 (red): ch" + stk_s1ch(u) + ", shank " + s1shank + ...
+        compose("%.0f",spacing) + " uV apart (every unit)"), ...
+        char("V1 (black): ch" + stk_v1ch(u) + ", shank " + stk_v1shank(u) + " (highest " + stk_v1_label + " score), kept channel " + ...
+        stk_v1_row + " from the top   |   S1 (red): ch" + stk_s1ch(u) + ", shank " + stk_s1shank(u) + ...
         " (most negative trial-mean peak, " + rk_peak_ms(1) + "-" + rk_peak_ms(2) + " ms)")}, 'Interpreter','none')
 end
-clear pinfo v1tr s1tr
 
 %the animal slider (finds the panels by their Tag, so it still works in the saved figure)
 npan = numel(stkuse);

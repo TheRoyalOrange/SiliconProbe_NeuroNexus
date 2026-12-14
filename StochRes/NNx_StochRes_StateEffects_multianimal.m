@@ -44,7 +44,8 @@
 %   r with a trial-shuffle p, the preferred phase, the mean response per phase bin; across files: the mean r vs the
 %   shuffles and a Rayleigh test of the preferred phases. It prints report_ph and adds its results to the saved .mat.
 %   Then (a viewer, settings at its top): every trial of a file stacked, bandpassed, V1 and/or probe 2 (S1) on one
-%   axes, as the whisker script's stacked trials (more spread out, thicker lines). Probe 2 channel = its kept channel
+%   axes, as the whisker script's stacked trials (more spread out, thicker lines; the same spacing and y range in every
+%   file, so they compare). Probe 2 channel = its kept channel
 %   with the most negative trial-mean peak over the animal's files (or set by hand, stk_p2ch); reloads every file.
 %   Press s on it to sort the trials by RMSsum (stk_sort_resp), biggest on top; s again = recording order.
 %   Last, the S1 state part (settings at the top of its first section): is the state in S1 too? Reloads every file,
@@ -2164,7 +2165,7 @@ disp(['saved: ' save_directory '\StochRes_multi\' fname '.mat'])
 stk_hz = [3 80]; %Hz, bandpass for the plotted trials (zero-phase Butterworth)
 stk_plot_ms = [-500 1500]; %ms, stretch shown
 stk_pad_ms = 1000; %ms of data on each side of the shown stretch, for the filter to settle
-stk_spacing_uv = []; %uV between stacked trials; [] = stk_spread x the median trial SD of each file (auto)
+stk_spacing_uv = []; %uV between stacked trials, the same in every file; [] = stk_spread x the median trial SD over all files (auto)
 stk_spread = 6; %auto spacing, x the median trial SD (the whisker script uses 4)
 stk_lw = 0.9; %line width (the whisker script uses 0.5)
 stk_p2 = 2; %probe index of the 2nd trace (S1 = ProbeMaps{2} for now, not picked by its Areas name)
@@ -2262,8 +2263,21 @@ clear pinfo v
 elapsed_time = toc;
 fprintf('execution time: %.2f seconds\n', elapsed_time);
 
-%one panel per file: every trial at its own height (line UserData 1 = V1, 2 = probe 2, for the view slider)
+%how far apart, the same in every file so they compare: set by hand, or stk_spread x the typical trial SD of every
+%file's trials (both channels)
 stkfiles = find(ntrials > 0); %files with a panel
+sds = [];
+for file = stkfiles
+    sds = [sds std(stk_v1tr{file},0,1) std(stk_p2tr{file},0,1)]; %#ok<AGROW> (no probe 2 trace = [], adds nothing)
+end
+if isempty(stk_spacing_uv) == true
+    spacing = stk_spread*median(sds); %auto, one value for every file
+else
+    spacing = stk_spacing_uv;
+end
+maxtr = max(ntrials(stkfiles)); %the most trials of any file, sets every panel's y range
+
+%one panel per file: every trial at its own height (line UserData 1 = V1, 2 = probe 2, for the view slider)
 stkfig = figure();
 set(stkfig, 'Position', get(0, 'Screensize'));
 for a = 1:numel(stkfiles)
@@ -2272,16 +2286,17 @@ for a = 1:numel(stkfiles)
     ntr = ntrials(file);
     [~,fname] = fileparts(filesused(file,3));
 
-    %how far apart (trial 1 at the top)
-    if isempty(stk_spacing_uv) == true
-        sds = std(stk_v1tr{file},0,1);
-        if isempty(stk_p2tr{file}) == false
-            sds = [sds std(stk_p2tr{file},0,1)]; %#ok<AGROW>
-        end
-        spacing = stk_spread*median(sds); %auto: stk_spread x the typical trial SD (both channels)
-    else
-        spacing = stk_spacing_uv;
-    end
+    % %how far apart (trial 1 at the top)
+    % %commented out: worked out per file, so the files didn't compare. Now one spacing for all of them (above)
+    % if isempty(stk_spacing_uv) == true
+    %     sds = std(stk_v1tr{file},0,1);
+    %     if isempty(stk_p2tr{file}) == false
+    %         sds = [sds std(stk_p2tr{file},0,1)]; %#ok<AGROW>
+    %     end
+    %     spacing = stk_spread*median(sds); %auto: stk_spread x the typical trial SD (both channels)
+    % else
+    %     spacing = stk_spacing_uv;
+    % end
     offs = -(0:ntr-1)*spacing; % [1 x trials] uV, recording order
 
     %the heights when sorted by the response (press s): the trial with the biggest response on top
@@ -2315,7 +2330,7 @@ for a = 1:numel(stkfiles)
     xline(ax, 0, 'b', 'LineWidth',1) %stim onset
     hold(ax,'off')
     xlim(ax, stk_plot_ms)
-    ylim(ax, [-(ntr-1)*spacing - 2*spacing, 2*spacing])
+    ylim(ax, [-(maxtr-1)*spacing - 2*spacing, 2*spacing]) %the same in every file, so they compare
 
     %trial labels for both orders, kept in the axes for the s key (yticks has to go low to high)
     tickstep = max(1, round(ntr/25)); %don't label every trial when there are hundreds
@@ -2331,7 +2346,7 @@ for a = 1:numel(stkfiles)
     ylabel(ax, tk.ylabels{1})
     legend(ax, hleg, legtxt, 'Location','northeastoutside')
     title(ax, {char(fname + " (" + filesused(file,2) + "): all " + ntr + " trials, " + stk_hz(1) + "-" + stk_hz(2) + ...
-        " Hz bandpass, " + compose("%.0f",spacing) + " uV apart"), ...
+        " Hz bandpass, " + compose("%.0f",spacing) + " uV apart (every file)"), ...
         char("V1 (black): ch" + v1ch(m) + ", shank " + v1shank(m) + " (highest " + v1_label + " score), kept channel " + ...
         v1_row + " from the top   |   " + p2txt)}, 'Interpreter','none')
 end
