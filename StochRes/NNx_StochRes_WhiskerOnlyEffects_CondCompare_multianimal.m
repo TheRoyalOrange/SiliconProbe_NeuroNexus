@@ -9,6 +9,12 @@
 %   spectrum (Normal vs TTX, V1 + S1), the S1 shank pick + S1 trial
 %   metrics, and the stacked-trials viewer. The rest (S1 / V1 ranking figures and correlations, per-frequency
 %   correlation, envelope coupling, Normal vs TTX comparisons) is commented out, to bring back one at a time.
+%   Then the condition-agnostic part (after the stacked trials): every trial of an animal, both conditions pooled, is
+%   scored by its S1 negative peak (picked shanks, the rk_npkch channels with the most negative POOLED trial-mean peak)
+%   and grouped as % of the animal's ceiling (mean of its 3 most negative peaks; quartile groups <25 / 25-50 / 50-75 /
+%   >=75 %, as the StateEffects ceiling bins). On those groups instead of the conditions: the time course (3 figures),
+%   the added-power spectrum vs a stim-free null (each group its own null), the TEMPORARY ShankRank time course, the
+%   pre-stim power spectrum, and every trial of an animal stacked in one panel, sorted by the S1 peak (s = recording order).
 %
 % Inputs:
 %   <animal>-<stim>-LFP.mat (picked by hand, one picker per condition), from NNx_BaseAnalysis.m:
@@ -52,6 +58,22 @@
 %     spacing (double) - uV between stacked trials the figure opened with, the same for every unit (the nearest of
 %     stk_spacings; the i / o keys change it on the figure only)
 %   report, run_notes (string) - the post-run report
+%   S1-peak groups (condition-agnostic part; each animal's trials pooled over both conditions, group unit = animal x group):
+%     grp_names (string, 1 x groups); grp_units (cell, 1 x animals) - the units pooled, in order; grp_src (cell, 1 x
+%       animals) [pooled trials x 2] - unit, row of lfp_raw / lfp_s1; grp_cond (cell) [pooled trials x 1] - condition
+%     grp_pkch (cell, 1 x animals) - raw IDs of the S1 channels the peak is measured on, most negative first
+%     grp_peak (cell, 1 x animals) [pooled trials x 1] - uV, S1 negative peak; grp_ceiling (double, animals x 1) - uV,
+%       sign flipped; grp_pct, grp_bin (cell) [pooled trials x 1] - % of the ceiling, group (index into grp_names)
+%     gumouse, gugrp (double, 1 x group units), gulab (string); grp_ntrials (double, group units x 1); grp_ncond (double,
+%       group units x conditions) - how many trials of each condition every group holds
+%     grp_tc_psd, grp_tc_dlin, grp_tc_hflin, grp_tc_lflin, grp_tc_offset, grp_tc_exp, grp_tc_r2 (cell, 1 x group units) -
+%       as the tc_* of the time course (no trdlin)
+%     grp_null_real_an (double, group units x freqs); grp_null_real, grp_null_mid, grp_null_p, grp_null_sig (freqs x
+%       groups); grp_null_spec (freqs x null_iter x groups); grp_null_thr (1 x groups) - as the null_*, per group
+%     grp_prepsd_v1 / grp_prepsd_s1 (cell, 1 x group units) [freqs x kept V1 / S1 channels] - uV^2/Hz, mean over the group
+%     grp_stk_v1ch, grp_stk_s1ch (double, animals x 1); grp_stk_v1tr, grp_stk_s1tr (cell, 1 x animals) [shown samples x
+%       pooled trials] - uV, bandpassed
+%     report_grp (string) - each animal's ceiling, S1 channels and group counts, added to the post-run report
 %
 % Dependencies: NNx_BaseAnalysis.m (LFP files), NNx_editProbeInfo_* (ProbeInfo), NNx_TrialRemove_Conditional.m
 %   (only with tr_conditional_use). Local function animalslider_keypress at the end of this file.
@@ -60,6 +82,8 @@
 %   - stim_lfp_stimchunks holds trial_ms around the stimulus at 1 kHz, with the stimulus at sample stim_onset_lfp
 %   - its 3rd dimension is indexed by raw channel ID (the ProbeMaps values), both probes in one file
 %   - the Normal and TTX files of one animal are the same session: same ProbeInfo channels (and later the same S1 shanks)
+%   - the S1-peak groups pool both conditions, so they assume the S1 peak means the same in both (if a condition changes
+%     S1 itself, the groups partly follow the condition: grp_ncond shows how each group splits)
 
 %% Setup: Specify Animals, Conditions, and Analysis Info
 
@@ -69,8 +93,8 @@
 
 %Who is the data? (exactly how their LFP file names start: <animal>-<stim>-LFP.mat; animals with both a Normal and a
 %TTX whisker recording)
-mice = ["20260508-p9", "20260509-p10", "20261129-p11_1", "20261129-p11_2"];
-
+%mice = ["20260508-p9", "20260509-p10", "20261129-p11_1", "20261129-p11_2"];
+mice = ["20260616-p7", "20260820-p8", "20260921-p8", "20261011-p7"]
 %which probe should I analyze? (must match an entry of ProbeInfo.Areas for every mouse, or a probe number like "1")
 region = "V1";
 
@@ -1861,6 +1885,1083 @@ disp(join(report_stk, newline))
 
 
 
+
+%Now beginning the condition-agnostic part: every trial of an animal (both conditions pooled), grouped by the size of its
+%S1 negative peak, then the same analyses as above on those groups instead of the conditions
+
+
+%% Data PreProcessing: pool each animal's trials (both conditions) and group them by S1 negative peak
+
+%Which V1 effects follow the size of the S1 response, whatever the condition? Every trial of an animal (its 1st
+%condition's trials, then its 2nd's) is scored by its S1 negative peak, made as in the S1 metrics section (picked shanks
+%only, each trial's own -100 to 0 ms mean out, mean over the rk_npkch channels with the most negative trial-mean peak,
+%most negative value in rk_peak_ms), except that those channels are picked on the trial mean of ALL the animal's
+%trials, so every trial is scored on the same channels. Then, as the ceiling bins of
+%NNx_StochRes_StateEffects_multianimal.m: ceiling = the mean peak of the animal's grp_ntop most negative trials, every
+%trial's peak as % of it, fixed bins (grp_edges, quartiles of the ceiling). No group is left out for its trial count.
+%From here on a "group unit" = animal x group, animal by animal (A <25%, A 25-50%, ..., B <25%, ...), so the sliders
+%flip between the groups of one animal. Needs the S1 sections (loading, shank pick, metrics) run first
+
+%settings for this section only
+grp_ntop = 3; %trials whose mean peak is the ceiling (100%)
+grp_edges = [0 25 50 75 Inf]; %percent of the ceiling, bin edges (the lowest group also takes anything <= 0)
+
+if exist('rk_peak','var') == false || exist('s1_use','var') == false
+    error('The S1-peak groups need rk_peak and s1_use: run the S1 loading, shank pick and S1 metrics sections first')
+end
+disp('Groups: pooling each animal''s trials and grouping them by their S1 negative peak')
+
+%the group names and colours
+ngrp = numel(grp_edges) - 1;
+grp_binedges = [-Inf grp_edges(2:end)]; %as grp_edges, but the lowest group open to the left
+grp_names = strings(1,ngrp);
+for g = 1:ngrp
+    if g == 1
+        grp_names(g) = "<" + grp_edges(2) + "%";
+    elseif isinf(grp_edges(g+1))
+        grp_names(g) = ">=" + grp_edges(g) + "%";
+    else
+        grp_names(g) = grp_edges(g) + "-" + grp_edges(g+1) + "%";
+    end
+end
+grpcols = interp1([0 0.5 1], [0.13 0.40 0.67; 0.60 0.60 0.60; 0.70 0.09 0.17], linspace(0,1,ngrp)); %blue (weakest group) through grey to red (strongest), as the StateEffects ceiling bins
+
+%each animal: pool its trials, score them, group them
+grp_units = cell(1,nmice); %{animals} [1 x units] the animal's units pooled, in this order
+grp_src = cell(1,nmice); %{animals} [pooled trials x 2] unit, row of lfp_raw{unit} / lfp_s1{unit}
+grp_cond = cell(1,nmice); %{animals} [pooled trials x 1] condition of each trial (index into cond_names)
+grp_pkch = cell(1,nmice); %{animals} [channels x 1] raw IDs of the S1 channels the peak is measured on, most negative first
+grp_peak = cell(1,nmice); %{animals} [pooled trials x 1] uV, S1 negative peak
+grp_ceiling = nan(nmice,1); %uV, sign flipped (positive), the ceiling (100%)
+grp_pct = cell(1,nmice); %{animals} [pooled trials x 1] each trial's peak as % of the ceiling
+grp_bin = cell(1,nmice); %{animals} [pooled trials x 1] each trial's group (index into grp_names)
+for m = 1:nmice
+    %the animal's units with trials and picked S1 channels (and the same trials in V1 and S1)
+    us = find(umouse == m);
+    us = us(ntrials(us)' > 0);
+    keep = false(size(us));
+    for k = 1:numel(us)
+        keep(k) = any(s1_use{us(k)}) && size(lfp_s1{us(k)},1) == ntrials(us(k));
+    end
+    us = us(keep);
+    if isempty(us)
+        run_notes(end+1) = mice(m) + ": no trials with picked S1 channels, left out of the S1-peak groups"; %#ok<SAGROW>
+        continue
+    end
+    grp_units{m} = us;
+
+    %every trial of the animal, unit after unit: picked S1 channels, each trial's own baseline out
+    Xe = [];
+    for u = us
+        Xe = cat(1, Xe, lfp_s1{u}(:,erpidx,s1_use{u}) - mean(lfp_s1{u}(:,blidx,s1_use{u}),2)); % [pooled trials x samples x picked channels] uV
+        grp_src{m} = [grp_src{m}; repmat(u,ntrials(u),1) (1:ntrials(u))'];
+        grp_cond{m} = [grp_cond{m}; repmat(ucond(u),ntrials(u),1)];
+    end
+
+    %the rk_npkch channels with the most negative peak of the POOLED trial mean, each trial's mean over them, its peak
+    nch = size(Xe,3);
+    chpk = reshape(min(mean(Xe(:,pkin,:),1),[],2), 1, nch); % [1 x channels] uV
+    [~,pkord] = sort(chpk,'ascend'); %most negative first
+    pkch = pkord(1:min(rk_npkch, nch)); %the channels used, within the picked ones
+    pickedch = chanlist_s1{us(1)}(s1_use{us(1)}); %(the same channels in both units of an animal)
+    grp_pkch{m} = pickedch(pkch); %their raw channel IDs
+    grp_peak{m} = min(double(mean(Xe(:,pkin,pkch),3)),[],2); %each trial's most negative value in rk_peak_ms
+    clear Xe
+
+    %the ceiling (mean of the grp_ntop most negative peaks), every trial as % of it, and its group
+    srt = sort(-grp_peak{m},'descend');
+    grp_ceiling(m) = mean(srt(1:min(grp_ntop,numel(srt))));
+    grp_pct{m} = 100 * -grp_peak{m} / grp_ceiling(m);
+    grp_bin{m} = discretize(grp_pct{m}, grp_binedges);
+    if grp_ceiling(m) <= 0
+        run_notes(end+1) = mice(m) + ": S1-peak ceiling is " + grp_ceiling(m) + " uV (no negative peak), its groups mean little"; %#ok<SAGROW>
+    end
+end
+
+%group units = animal x group, animal by animal, and how many trials of each condition every group holds
+ngu = nmice*ngrp;
+gumouse = repelem(1:nmice, ngrp); % [1 x group units] animal of each group unit (index into mice)
+gugrp = repmat(1:ngrp, 1, nmice); % [1 x group units] group of each group unit (index into grp_names)
+gulab = mice(gumouse) + " " + grp_names(gugrp); % [1 x group units] labels, e.g. "20260616-p7 <25%"
+guu1 = (gumouse-1)*ncond + 1; % [1 x group units] the animal's 1st unit (its probe and channels are the same in both units)
+grp_ntrials = zeros(ngu,1); %trials in each group unit
+grp_ncond = zeros(ngu,ncond); %of those, how many from each condition
+gucondtxt = strings(1,ngu); %e.g. "Normal 40, TTX 12", for the titles
+for gu = 1:ngu
+    m = gumouse(gu);
+    if isempty(grp_bin{m}) == false
+        ing = grp_bin{m} == gugrp(gu);
+        grp_ntrials(gu) = nnz(ing);
+        for con = 1:ncond
+            grp_ncond(gu,con) = nnz(ing & grp_cond{m} == con);
+        end
+    end
+    gucondtxt(gu) = strjoin(cond_names + " " + grp_ncond(gu,:), ", ");
+end
+
+%for the post-run report
+report_grp = strings(0,1);
+report_grp(end+1) = "S1-peak groups, both conditions pooled (ceiling = mean of the " + grp_ntop + " most negative peaks, " + ...
+    rk_peak_ms(1) + "-" + rk_peak_ms(2) + " ms):";
+for m = 1:nmice
+    if isempty(grp_bin{m})
+        continue
+    end
+    cnttxt = strings(1,ngrp); %each group's trial count
+    for g = 1:ngrp
+        gu = (m-1)*ngrp + g;
+        cnttxt(g) = grp_names(g) + " " + grp_ntrials(gu) + " (" + gucondtxt(gu) + ")";
+    end
+    report_grp(end+1) = "   " + mice(m) + ": ceiling " + compose("%.1f",grp_ceiling(m)) + " uV, S1 ch " + ...
+        strjoin(string(grp_pkch{m}(:)'), " ") + " | " + strjoin(cnttxt, ", "); %#ok<SAGROW>
+end
+report_grp = report_grp(:); %a column, to stack under the report
+
+
+%% Data Analysis: time course by S1-peak group
+
+%the time course section's steps on each S1-peak group (both conditions pooled) instead of each condition. Per channel,
+%every pooled trial's window spectra and its own pre_ms baseline are made once, then each group takes the same medians
+%over only its own trials (the trial-median dB spectrum, the added power per frequency and per band), and the 1/f line
+%is fit on the group's dB spectrum. Reuses the windows, tapers and frequency masks of the time course section
+if do_tc == 1
+    disp('Groups: sliding-window spectra and 1/f background, by S1-peak group')
+    tic
+    grp_tc_psd = cell(1,ngu); %{group units} [freqs x channels x times] dB, median over the group's trials
+    grp_tc_dlin = cell(1,ngu); %{group units} [freqs x channels x times] added power, % of median pre-stim power
+    grp_tc_hflin = cell(1,ngu); %{group units} [channels x times] the same for the mean linear power over hf_hz, %
+    grp_tc_lflin = cell(1,ngu); %{group units} [channels x times] the same over tc_lf_hz, %
+    grp_tc_offset = cell(1,ngu); %{group units} [channels x times] the line's power at 1 Hz, dB
+    grp_tc_exp = cell(1,ngu); %{group units} [channels x times] exponent (minus the slope, bigger = steeper)
+    grp_tc_r2 = cell(1,ngu); %{group units} [channels x times] R^2 of the line on every fit point
+    for m = 1:nmice
+        if isempty(grp_bin{m})
+            continue
+        end
+        disp(['Groups time course: ' char(mice(m))])
+        us = grp_units{m};
+        ntr = numel(grp_bin{m}); %pooled trials
+        nch = numel(chanlist{us(1)});
+        gus = (m-1)*ngrp + (1:ngrp);
+        gus = gus(grp_ntrials(gus) > 0); %the animal's groups with trials
+        for gu = gus
+            grp_tc_psd{gu} = nan(tc_nf,nch,ntc);
+            grp_tc_dlin{gu} = nan(tc_nf,nch,ntc);
+            grp_tc_hflin{gu} = nan(nch,ntc);
+            grp_tc_lflin{gu} = nan(nch,ntc);
+        end
+
+        %spectra, channel by channel: every pooled trial once, then each group's medians
+        for ch = 1:nch
+            Xch = [];
+            for u = us
+                Xch = cat(1, Xch, lfp_raw{u}(:,:,ch)); % [pooled trials x t_lfp] uV, single, in grp_src order
+            end
+            PtrL = zeros(tc_nf,ntr,ntc,'single'); %[freqs x trials x times] uV^2/Hz, every trial's own window spectra
+            for it = 1:ntc
+                X = double(Xch(:, t_lfp >= tc_starts(it) & t_lfp < tc_starts(it) + tc_win_ms))'; %[window samples x trials] uV
+                X = X - mean(X,1); %each trial's own mean out
+                P = zeros(tc_nfft/2+1, ntr);
+                for j = 1:tc_ntap
+                    Y = fft(X .* tc_tapers(:,j), tc_nfft);
+                    P = P + abs(Y(1:tc_nfft/2+1,:)).^2;
+                end
+                P = P / tc_ntap / fs; %one-sided power spectral density, uV^2/Hz
+                P(2:end-1,:) = 2*P(2:end-1,:);
+                PtrL(:,:,it) = P(tc_fkeep,:);
+            end
+            trbaseL = median(PtrL(:,:,tc_base),3); % [freqs x trials] each trial's own pre-stim
+
+            %each group: the time course's medians over only its trials
+            for gu = gus
+                ing = grp_bin{m} == gugrp(gu);
+                grp_tc_psd{gu}(:,ch,:) = 10*log10(median(PtrL(:,ing,:),2)); %dB of the trial-median power (the typical trial)
+                grp_tc_dlin{gu}(:,ch,:) = 100 * median(PtrL(:,ing,:) - trbaseL(:,ing), 2) ./ median(trbaseL(:,ing), 2);
+                for b = 1:2
+                    bandL = mean(PtrL(tc_bandmask(:,b),ing,:),1); % [1 x trials x times] mean linear power over the band
+                    bandbase = median(bandL(:,:,tc_base),3); % [1 x trials]
+                    bandadd = 100 * median(bandL - bandbase, 2) / median(bandbase); % [1 x 1 x times] %
+                    if b == 1
+                        grp_tc_hflin{gu}(ch,:) = bandadd(:);
+                    else
+                        grp_tc_lflin{gu}(ch,:) = bandadd(:);
+                    end
+                end
+            end
+        end
+
+        %the 1/f line of each group, channel and window: every point, then only the points on or under that first line
+        for gu = gus
+            grp_tc_offset{gu} = nan(nch,ntc);
+            grp_tc_exp{gu} = nan(nch,ntc);
+            grp_tc_r2{gu} = nan(nch,ntc);
+            for ch = 1:nch
+                for it = 1:ntc
+                    lp = grp_tc_psd{gu}(tc_notline,ch,it) / 10; %log10 power
+                    c = polyfit(tc_logf, lp, 1); %first pass, every point
+                    under = lp - polyval(c, tc_logf) <= 0;
+                    c = polyfit(tc_logf(under), lp(under), 1); %second pass, the rhythm bumps left out
+                    grp_tc_offset{gu}(ch,it) = 10*c(2); %dB at 1 Hz (log10 f = 0)
+                    grp_tc_exp{gu}(ch,it) = -c(1);
+                    grp_tc_r2{gu}(ch,it) = 1 - sum((lp - polyval(c,tc_logf)).^2) / sum((lp - mean(lp)).^2);
+                end
+            end
+        end
+    end
+    clear Xch X P Y PtrL trbaseL bandL
+    elapsed_time = toc;
+    fprintf('execution time: %.2f seconds\n', elapsed_time);
+end
+
+
+%% Data Analysis: added-power spectrum vs a stim-free null, by S1-peak group
+
+%the null section's steps on each S1-peak group instead of each condition: the real spectrum of a group unit = mean of
+%grp_tc_dlin over the post windows, median over channels; per group the mean over its animals. The null: every trial of
+%a group gets a random fake onset in the stim-free parts of its own trial, then exactly the real steps, mean over the
+%group's animals = one null spectrum, null_iter times, each group its own. The window spectra and the fake baselines
+%are made once per animal (all its pooled trials), each group only picks its own trials' columns. Same test (max
+%statistic over frequencies). Reuses the fake-onset bookkeeping of the null section (wst, t0s, bidx, pidx, realpost)
+if do_null == 1 && do_tc == 1
+    disp('Groups: stim-free null, by S1-peak group')
+    tic
+    rng(rng_seed) %the same null on a re-run
+
+    %the real spectrum: per group unit, mean over the post windows, median over channels; per group the mean over animals
+    grp_nulluse = find(grp_ntrials > 0)'; %group units with trials
+    grp_null_real_an = nan(ngu,tc_nf); %[group units x freqs] % added
+    for gu = grp_nulluse
+        grp_null_real_an(gu,:) = median(mean(grp_tc_dlin{gu}(:,:,realpost),3),2,'omitnan')';
+    end
+    grp_null_real = nan(tc_nf,ngrp); % [freqs x groups] mean over the animals of each group
+    for g = 1:ngrp
+        grp_null_real(:,g) = mean(grp_null_real_an(gugrp == g,:),1,'omitnan')';
+    end
+
+    %each animal's window spectra (linear, every pooled trial) and every fake onset's baseline, made once
+    PLr = cell(1,nmice); %{animals} [(freqs*channels) x (trials*windows)] uV^2/Hz, column = trial + (window-1)*trials
+    Br = cell(1,nmice); %{animals} [(freqs*channels) x (trials*fake onsets)] the baselines, column = trial + (onset-1)*trials
+    for m = 1:nmice
+        if isempty(grp_bin{m})
+            continue
+        end
+        us = grp_units{m};
+        ntr = numel(grp_bin{m}); %pooled trials
+        nch = numel(chanlist{us(1)});
+        PL = zeros(tc_nf,nch,ntr,nw,'single'); %[freqs x channels x trials x windows]
+        for ch = 1:nch
+            Xch = [];
+            for u = us
+                Xch = cat(1, Xch, lfp_raw{u}(:,:,ch)); % [pooled trials x t_lfp] uV, single
+            end
+            for iw = 1:nw
+                X = double(Xch(:, t_lfp >= wst(iw) & t_lfp < wst(iw) + tc_win_ms))'; %[window samples x trials] uV
+                X = X - mean(X,1); %each trial's own mean out
+                P = zeros(tc_nfft/2+1, ntr);
+                for j = 1:tc_ntap
+                    Y = fft(X .* tc_tapers(:,j), tc_nfft);
+                    P = P + abs(Y(1:tc_nfft/2+1,:)).^2;
+                end
+                P = P / tc_ntap / fs; %one-sided power spectral density, uV^2/Hz (same as the time course)
+                P(2:end-1,:) = 2*P(2:end-1,:);
+                PL(:,ch,:,iw) = reshape(P(tc_fkeep,:), tc_nf, 1, ntr);
+            end
+        end
+        B = zeros(tc_nf,nch,ntr,nt0,'single');
+        for v = 1:nt0
+            B(:,:,:,v) = median(PL(:,:,:,bidx(v,:)),4);
+        end
+        PLr{m} = reshape(PL, tc_nf*nch, ntr*nw);
+        Br{m} = reshape(B, tc_nf*nch, ntr*nt0);
+    end
+    clear PL B Xch X P Y
+
+    %the null spectra: every group unit draws one fake onset per trial of its group, then the real steps; the mean per group
+    grp_null_spec = nan(tc_nf,null_iter,ngrp); % [freqs x iterations x groups] % added, mean over the animals of each group
+    for it = 1:null_iter
+        if mod(it,100) == 0
+            disp(['Groups null: draw ' num2str(it) ' of ' num2str(null_iter)])
+        end
+        itspec = nan(ngu,tc_nf);
+        for gu = grp_nulluse
+            m = gumouse(gu);
+            ntra = numel(grp_bin{m}); %the animal's pooled trials (the column step of PLr / Br)
+            trg = find(grp_bin{m} == gugrp(gu)); % [group trials x 1] place among the pooled trials
+            ntr = numel(trg);
+            nch = numel(chanlist{guu1(gu)});
+            pick = randi(nt0, ntr, 1); %each trial's fake onset
+            bas = Br{m}(:, trg + (pick-1)*ntra); % [(freqs*channels) x trials] each fake trial's baseline
+            den = median(bas,2); %typical baseline power
+            addm = zeros(tc_nf*nch,1);
+            for k = 1:npost
+                pw = PLr{m}(:, trg + (pidx(pick,k)-1)*ntra); % [(freqs*channels) x trials] that post window
+                addm = addm + 100 * median(pw - bas, 2) ./ den / npost; %mean over the post windows
+            end
+            itspec(gu,:) = median(reshape(addm, tc_nf, nch),2,'omitnan')'; %median over channels
+        end
+        for g = 1:ngrp
+            grp_null_spec(:,it,g) = mean(itspec(gugrp == g,:),1,'omitnan')';
+        end
+    end
+    clear PLr Br
+
+    %the test, per group: distance from the null median, corrected over frequencies by the largest distance of each
+    %null spectrum
+    grp_null_mid = nan(tc_nf,ngrp); % [freqs x groups]
+    grp_null_p = nan(tc_nf,ngrp); % [freqs x groups] two-sided, uncorrected
+    grp_null_thr = nan(1,ngrp); %% added
+    grp_null_sig = false(tc_nf,ngrp); % [freqs x groups] outside the null, corrected
+    for g = 1:ngrp
+        ns_g = grp_null_spec(:,:,g); % [freqs x iterations]
+        grp_null_mid(:,g) = median(ns_g,2);
+        grp_null_p(:,g) = (1 + sum(abs(ns_g - grp_null_mid(:,g)) >= abs(grp_null_real(:,g) - grp_null_mid(:,g)), 2)) / (null_iter + 1);
+        grp_null_thr(g) = prctile(max(abs(ns_g - grp_null_mid(:,g)),[],1), 100*(1 - null_alpha));
+        grp_null_sig(:,g) = abs(grp_null_real(:,g) - grp_null_mid(:,g)) > grp_null_thr(g);
+    end
+    clear ns_g
+    elapsed_time = toc;
+    fprintf('groups null execution time: %.2f seconds\n', elapsed_time);
+end
+
+
+%% Data Visualization: time course by S1-peak group (grand average, each animal, each channel)
+
+%the three time course figures with the S1-peak groups in place of the conditions (each group = its trials from both
+%conditions; descriptive, no tests):
+%  figure 1: all animals, one row per group, 2 columns: the map (mean over animals of each animal's channel median), and
+%            the 55-80 Hz and 3-45 Hz added power stacked next to it (thin line = one animal, thick = mean)
+%  figure 2: each animal x group (slider): its channel-median map, and its channels' time courses (grey) with the median (black)
+%  figure 3: each animal x group (slider): every channel's own map, placed like the probe
+if do_tc == 1 && plot_tc == 1
+    disp('Groups time course: Making some pictures for you')
+    if plotsave == 1 && isfolder([save_directory '\Figures_StochResMulti']) == false
+        mkdir([save_directory '\Figures_StochResMulti'])
+    end
+
+    %the same pieces as the time course pictures
+    bwr = [linspace(0,1,128)' linspace(0,1,128)' ones(128,1); ones(128,1) linspace(1,0,128)' linspace(1,0,128)'];
+    wincols = [0.45 0.45 0.45; 0.85 0.10 0.10; 0.93 0.55 0.10]; %Pre grey, then one colour per post window
+    wincols = wincols(1 + mod(0:nwin-1, size(wincols,1)),:);
+    if color_animals == 1
+        anicols = lines(nmice); %one colour per animal
+        anicols = anicols(gumouse,:); %per group unit: every group of an animal in its colour
+    else
+        anicols = repmat([0.5 0.5 0.5],ngu,1);
+    end
+    tcnames = ["1/f offset (dB at 1 Hz)", "1/f exponent (no knee)", hf_hz(1) + "-" + hf_hz(2) + " Hz added power", ...
+        tc_lf_hz(1) + "-" + tc_lf_hz(2) + " Hz added power (rhythms incl.)"];
+    linelabels = ["change from pre-stim (dB)", "change from pre-stim", "added, % of pre-stim band power", ...
+        "added, % of pre-stim band power"]; %y label of each line plot
+    maplabel = '% of pre-stim power (added)';
+    modetxt = "added power (linear, each trial minus its own pre-stim, median over trials, % of median pre-stim power)";
+    mixband = [-tc_win_ms/2 tc_win_ms/2]; %window centres that still mix pre and post
+
+    %each group unit's channel median of the added power, and of the four time courses (offset / exponent as change from pre_ms)
+    gtcuse = find(grp_ntrials > 0)'; %group units with trials
+    gtcmeas = {grp_tc_offset, grp_tc_exp, grp_tc_hflin, grp_tc_lflin}; %the four time courses
+    gtcmap = nan(tc_nf,ntc,ngu); %[freqs x times x group units] channel median
+    gtcdmeas = cell(1,numel(gtcmeas)); %{measures}{group units} [channels x times]
+    gtcline = cell(1,numel(gtcmeas)); %{measures} [group units x times] channel median
+    for i = 1:numel(gtcmeas)
+        gtcdmeas{i} = cell(1,ngu);
+        gtcline{i} = nan(ngu,ntc);
+    end
+    for gu = gtcuse
+        gtcmap(:,:,gu) = reshape(median(grp_tc_dlin{gu},2,'omitnan'), tc_nf, ntc);
+        for i = 1:numel(gtcmeas)
+            if i <= 2
+                gtcdmeas{i}{gu} = gtcmeas{i}{gu} - mean(gtcmeas{i}{gu}(:,tc_base),2); %offset / exponent: change from pre_ms
+            else
+                gtcdmeas{i}{gu} = gtcmeas{i}{gu}; %band powers: already the added power
+            end
+            gtcline{i}(gu,:) = median(gtcdmeas{i}{gu},1,'omitnan');
+        end
+    end
+    maplim = max(prctile(abs(gtcmap(:)),99), eps); %colour limit of the maps (99th percentile)
+
+    %--- figure 1: all animals, one block of rows per group (each the mean over that group's animals only) ---
+    %2 columns: the map on the left (spanning the group's 2 grid rows), the two band powers stacked on the right
+    figure();
+    set(gcf, 'Position', get(0, 'Screensize'));
+    % tl = tiledlayout(2*ngrp,numel(gtcmeas),'TileSpacing','compact'); %commented out: 4 line plots a row was too busy, now 2 columns
+    tl = tiledlayout(2*ngrp,2,'TileSpacing','compact');
+    title(tl, char(region + "-Probe time course, whisker only, all animals, trials grouped by S1 negative peak (% of each animal's ceiling), " + ...
+        "both conditions pooled (" + tc_win_ms + " ms windows every " + tc_step_ms + " ms, " + modetxt + ")"), 'Interpreter','none')
+    for g = 1:ngrp
+        cuse = gtcuse(gugrp(gtcuse) == g); %this group's units with trials
+        gtxt = grp_names(g) + " of the S1-peak ceiling (" + strjoin(cond_names + " " + sum(grp_ncond(cuse,:),1), ", ") + " trials)";
+
+        %the map: mean over this group's animals of each animal's channel-median change (left column)
+        % ax = nexttile(tl, [1 numel(gtcmeas)]); %commented out: was a full-width row, now the left column
+        ax = nexttile(tl, (2*g-2)*2 + 1, [2 1]); %left column, the group's 2 grid rows
+        imagesc(ax, tc_t, tc_f, mean(gtcmap(:,:,cuse),3,'omitnan'))
+        axis(ax,'xy')
+        colormap(ax, bwr)
+        clim(ax, [-maplim maplim])
+        cb = colorbar(ax);
+        cb.Label.String = maplabel;
+        xline(ax, 0, 'k', 'LineWidth',1.5)
+        xline(ax, mixband, '--k')
+        xlabel(ax, 'window centre (ms)')
+        ylabel(ax, 'Hz')
+        title(ax, gtxt + ": spectrum, per-trial baseline, median over trials, mean of " + numel(cuse) + ...
+            " animals (dashed: windows mixing pre and post)", 'FontSize',9)
+
+        %the two band powers (right column, 55-80 Hz on top, 3-45 Hz below): one thin line per animal, the mean thick
+        %(same y range in every group)
+        % for i = 1:numel(gtcmeas) %commented out: the 1/f offset and exponent dropped from this figure (too busy; still in figure 2)
+        %     ax = nexttile(tl);
+        for i = 3:4 %the band powers in gtcmeas
+            row = 2*(g-1) + (i-2); %this plot's grid row
+            ax = nexttile(tl, (row-1)*2 + 2); %right column
+            hold(ax,'on')
+            patch(ax, mixband([1 2 2 1]), [-1 -1 1 1]*1e6, [0.9 0.9 0.9], 'EdgeColor','none', 'HandleVisibility','off')
+            for gu = cuse
+                plot(ax, tc_t, gtcline{i}(gu,:), '-', 'Color',anicols(gu,:), 'LineWidth',0.8, 'DisplayName',mice(gumouse(gu)))
+            end
+            plot(ax, tc_t, mean(gtcline{i}(cuse,:),1,'omitnan'), 'k-', 'LineWidth',2.5, 'DisplayName','mean')
+            yline(ax, 0, ':k', 'HandleVisibility','off')
+            xline(ax, 0, 'k', 'HandleVisibility','off')
+            hold(ax,'off')
+            xlim(ax, [tc_t(1) tc_t(end)])
+            yl = [min(gtcline{i}(:)) max(gtcline{i}(:))];
+            if all(isfinite(yl)) && yl(2) > yl(1)
+                ylim(ax, yl + [-0.1 0.25]*diff(yl)) %room at the top for the window bars
+            end
+            %the current analysis windows as bars at the top
+            yl = ylim(ax);
+            hold(ax,'on')
+            for w = 1:nwin
+                plot(ax, winms(w,:), yl(2) - w*0.05*diff(yl)*[1 1], '-', 'Color',wincols(w,:), 'LineWidth',3, 'HandleVisibility','off')
+            end
+            hold(ax,'off')
+            xlabel(ax, 'window centre (ms)')
+            ylabel(ax, linelabels(i))
+            title(ax, grp_names(g) + ": " + tcnames(i), 'FontSize',9)
+        end
+    end
+    lg = legend(ax, 'Orientation','horizontal', 'Interpreter','none');
+    lg.Layout.Tile = 'south';
+    if plotsave == 1
+        savefig(gcf,[save_directory '\Figures_StochResMulti\TimeCourse_S1groups_allanimals_' char(region)],'compact')
+    end
+
+    %--- figure 2: each animal x group (slider) ---
+    gtcfig = figure();
+    set(gtcfig, 'Position', get(0, 'Screensize'));
+    for a = 1:numel(gtcuse)
+        gu = gtcuse(a);
+        u1 = guu1(gu); %the animal's probe and channels
+        pan = uipanel(gtcfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+            'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
+        tl = tiledlayout(pan,2,numel(gtcmeas),'TileSpacing','compact');
+        title(tl, char(gulab(gu) + " of the S1-peak ceiling, " + region + "-Probe time course, " + numel(chanlist{u1}) + ...
+            " channels, " + grp_ntrials(gu) + " trials (" + gucondtxt(gu) + "; " + modetxt + ")"), 'Interpreter','none')
+
+        %its channel-median map
+        ax = nexttile(tl, [1 numel(gtcmeas)]);
+        imagesc(ax, tc_t, tc_f, gtcmap(:,:,gu))
+        axis(ax,'xy')
+        colormap(ax, bwr)
+        clim(ax, [-maplim maplim])
+        cb = colorbar(ax);
+        cb.Label.String = maplabel;
+        xline(ax, 0, 'k', 'LineWidth',1.5)
+        xline(ax, mixband, '--k')
+        xlabel(ax, 'window centre (ms)')
+        ylabel(ax, 'Hz')
+        title(ax, 'spectrum, per-trial baseline (median of its pre-stim windows), median over trials, median over channels', 'FontSize',9)
+
+        %its channels' time courses (grey) and their median (black)
+        for i = 1:numel(gtcmeas)
+            ax = nexttile(tl);
+            hold(ax,'on')
+            patch(ax, mixband([1 2 2 1]), [-1 -1 1 1]*1e6, [0.9 0.9 0.9], 'EdgeColor','none')
+            plot(ax, tc_t, gtcdmeas{i}{gu}', '-', 'Color',[0.7 0.7 0.7])
+            plot(ax, tc_t, gtcline{i}(gu,:), 'k-', 'LineWidth',2)
+            yline(ax, 0, ':k')
+            xline(ax, 0, 'k')
+            hold(ax,'off')
+            xlim(ax, [tc_t(1) tc_t(end)])
+            yl = [min(gtcdmeas{i}{gu}(:)) max(gtcdmeas{i}{gu}(:))];
+            if all(isfinite(yl)) && yl(2) > yl(1)
+                ylim(ax, yl + [-0.1 0.25]*diff(yl))
+            end
+            yl = ylim(ax);
+            hold(ax,'on')
+            for w = 1:nwin
+                plot(ax, winms(w,:), yl(2) - w*0.05*diff(yl)*[1 1], '-', 'Color',wincols(w,:), 'LineWidth',3)
+            end
+            hold(ax,'off')
+            xlabel(ax, 'window centre (ms)')
+            ylabel(ax, linelabels(i))
+            title(ax, tcnames(i) + ", per channel", 'FontSize',9)
+        end
+    end
+
+    %--- figure 3: each animal x group (slider), every channel's own map in the probe layout ---
+    gchfig = figure();
+    set(gchfig, 'Position', get(0, 'Screensize'));
+    for a = 1:numel(gtcuse)
+        gu = gtcuse(a);
+        u1 = guu1(gu);
+        pan = uipanel(gchfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+            'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
+        nrow = size(pmaps{u1},1);
+        nshank = size(pmaps{u1},2);
+        chlim = max(prctile(abs(grp_tc_dlin{gu}(:)),99), eps); %this group unit's colour limit, all its channels
+        tl = tiledlayout(pan, nrow, nshank, 'TileSpacing','tight', 'Padding','compact');
+        title(tl, char(gulab(gu) + " of the S1-peak ceiling (" + gucondtxt(gu) + " trials), " + region + "-Probe, every channel: " + ...
+            "spectrum " + modetxt + " (" + maplabel + ", +/- " + round(chlim,1) + ")"), 'Interpreter','none')
+        for ch = 1:numel(chanlist{u1})
+            ax = nexttile(tl, (chrow{u1}(ch) - 1)*nshank + chshank{u1}(ch)); %this channel's place on the probe (tiles run along the rows)
+            imagesc(ax, tc_t, tc_f, reshape(grp_tc_dlin{gu}(:,ch,:), tc_nf, numel(tc_t)))
+            axis(ax,'xy')
+            colormap(ax, bwr)
+            clim(ax, [-chlim chlim])
+            xline(ax, 0, 'k')
+            set(ax, 'FontSize',6)
+            title(ax, "ch" + chanlist{u1}(ch), 'FontSize',7)
+            if chrow{u1}(ch) == max(chrow{u1}(chshank{u1} == chshank{u1}(ch))) %bottom channel of its shank
+                xlabel(ax, 'ms')
+            end
+            if chshank{u1}(ch) == min(chshank{u1}) %left-most shank
+                ylabel(ax, 'Hz')
+            end
+        end
+        cb = colorbar(ax);
+        cb.Layout.Tile = 'east';
+        cb.Label.String = maplabel;
+    end
+
+    %the sliders (find the panels by their Tag, so they still work in the saved figures)
+    npan = numel(gtcuse);
+    for sfig = [gtcfig gchfig]
+        if npan > 1
+            uicontrol(sfig, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+                'String','animal / group:', 'HorizontalAlignment','right')
+            set(sfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right arrow keys step the slider too
+            uicontrol(sfig, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+                'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
+                'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
+                num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
+        end
+    end
+    drawnow %show them now; the script doesn't wait, it carries on
+
+    if plotsave == 1
+        savefig(gtcfig,[save_directory '\Figures_StochResMulti\TimeCourse_S1groups_peranimal_' char(region)],'compact')
+        savefig(gchfig,[save_directory '\Figures_StochResMulti\TimeCourse_S1groups_perchannel_' char(region)],'compact')
+    end
+end
+
+
+%% Data Visualization: added-power spectrum vs the stim-free null, by S1-peak group (summary figure)
+
+%one panel per S1-peak group, side by side on the same y axis: that group's grand-average added power over null_post_ms
+%(bold black; each animal thin) on top of its own null from stim-free stretches of the same trials (grey: median and
+%2.5-97.5 percentile band); red marks = frequencies outside the null, corrected over all frequencies
+if do_null == 1 && do_tc == 1
+    disp('Groups null: Making the summary picture for you')
+    if color_animals == 1
+        anicols = lines(nmice); %one colour per animal
+        anicols = anicols(gumouse,:); %per group unit: every group of an animal in its colour
+    else
+        anicols = repmat([0.5 0.5 0.5],ngu,1);
+    end
+
+    figure();
+    set(gcf, 'Position', get(0, 'Screensize'));
+    tl = tiledlayout(1,ngrp,'TileSpacing','compact');
+    title(tl, {char(region + "-Probe, whisker only: added power " + null_post_ms(1) + "-" + null_post_ms(2) + ...
+        " ms post stim vs stim-free null, trials grouped by S1 negative peak (% of each animal's ceiling), both conditions pooled"), ...
+        char("each trial minus its own pre-stim (" + pre_ms(1) + " to " + pre_ms(2) + " ms), median over trials, median over " + ...
+        "channels; null = same steps on stim-free stretches, max-statistic corrected over frequencies")}, 'Interpreter','none', 'FontSize',9)
+    nax = gobjects(1,ngrp);
+    for g = 1:ngrp
+        cuse = grp_nulluse(gugrp(grp_nulluse) == g); %this group's units with trials
+        nlo = prctile(grp_null_spec(:,:,g),2.5,2);
+        nhi = prctile(grp_null_spec(:,:,g),97.5,2);
+        ax = nexttile(tl);
+        nax(g) = ax;
+        hold(ax,'on')
+        patch(ax, [null_f; flipud(null_f)], [nlo; flipud(nhi)], [0.85 0.85 0.85], 'EdgeColor','none', ...
+            'DisplayName',"null 95% (stim-free, " + null_iter + " draws)")
+        plot(ax, null_f, grp_null_mid(:,g), '-', 'Color',[0.5 0.5 0.5], 'LineWidth',1.5, 'DisplayName','null median')
+        for gu = cuse
+            plot(ax, null_f, grp_null_real_an(gu,:), '-', 'Color',anicols(gu,:), 'LineWidth',0.75, ...
+                'DisplayName',mice(gumouse(gu)) + " (" + grp_ntrials(gu) + ")")
+        end
+        plot(ax, null_f, grp_null_real(:,g), 'k-', 'LineWidth',3, 'DisplayName',"mean of " + numel(cuse) + " animals")
+        yline(ax, 0, ':k', 'HandleVisibility','off')
+        hold(ax,'off')
+        xlim(ax, [null_f(1) null_f(end)])
+        xlabel(ax, 'Hz')
+        ylabel(ax, 'added power, % of pre-stim power')
+        title(ax, grp_names(g) + " of the S1-peak ceiling (" + strjoin(cond_names + " " + sum(grp_ncond(cuse,:),1), ", ") + ...
+            " trials)", 'FontSize',10)
+    end
+    linkaxes(nax, 'y') %the same y range, so the groups compare by eye
+    %the significance marks along the bottom (after linkaxes, so they sit at the shared bottom)
+    for g = 1:ngrp
+        yl = ylim(nax(g));
+        hold(nax(g),'on')
+        plot(nax(g), null_f(grp_null_sig(:,g)), (yl(1) + 0.03*diff(yl))*ones(nnz(grp_null_sig(:,g)),1), 's', 'Color',[0.85 0.1 0.1], ...
+            'MarkerFaceColor',[0.85 0.1 0.1], 'MarkerSize',6, 'DisplayName',"outside the null (corrected, alpha = " + null_alpha + ")")
+        hold(nax(g),'off')
+        legend(nax(g), 'Location','northeast', 'Interpreter','none', 'FontSize',7)
+    end
+    if plotsave == 1
+        if isfolder([save_directory '\Figures_StochResMulti']) == false
+            mkdir([save_directory '\Figures_StochResMulti'])
+        end
+        savefig(gcf,[save_directory '\Figures_StochResMulti\NullSpectrum_S1groups_' char(region)],'compact')
+    end
+end
+
+
+%% TEMPORARY: whisker time course on the ShankRank-picked channels only, by S1-peak group
+
+%the TEMPORARY ShankRank figure above with the S1-peak groups in place of the conditions: for each ShankLabels score,
+%each animal only gives the channels its ShankRank picks (tmp_sel, from the TEMPORARY section above: run it first; the
+%same channels in both units of an animal). One figure per score. Delete when done, with the one above
+if exist('tmp_sel','var') == false
+    error('The ShankRank time course by S1-peak group needs tmp_sel: run the TEMPORARY ShankRank section first')
+end
+disp('Groups ShankRank time course: Making some pictures for you')
+
+%the same pieces as the time course pictures
+bwr = [linspace(0,1,128)' linspace(0,1,128)' ones(128,1); ones(128,1) linspace(1,0,128)' linspace(1,0,128)'];
+wincols = [0.45 0.45 0.45; 0.85 0.10 0.10; 0.93 0.55 0.10]; %Pre grey, then one colour per post window
+wincols = wincols(1 + mod(0:nwin-1, size(wincols,1)),:);
+if color_animals == 1
+    anicols = lines(nmice); %one colour per animal
+    anicols = anicols(gumouse,:); %per group unit: every group of an animal in its colour
+else
+    anicols = repmat([0.5 0.5 0.5],ngu,1);
+end
+gtcmeas = {grp_tc_offset, grp_tc_exp, grp_tc_hflin, grp_tc_lflin};
+tcnames = ["1/f offset (dB at 1 Hz)", "1/f exponent (no knee)", hf_hz(1) + "-" + hf_hz(2) + " Hz added power", ...
+    tc_lf_hz(1) + "-" + tc_lf_hz(2) + " Hz added power (rhythms incl.)"];
+linelabels = ["change from pre-stim (dB)", "change from pre-stim", "added, % of pre-stim band power", ...
+    "added, % of pre-stim band power"]; %y label of each line plot
+maplabel = '% of pre-stim power (added)';
+modetxt = "added power (linear, each trial minus its own pre-stim, median over trials, % of median pre-stim power)";
+mixband = [-tc_win_ms/2 tc_win_ms/2];
+
+%one figure per score
+for k = 1:numel(tmp_ranklabels)
+    %each group unit's picked channels: added power (offset / exponent: change from pre_ms), median over them
+    kuse = []; %group units with picked channels
+    kmap = nan(tc_nf,ntc,ngu); %[freqs x times x group units]
+    kline = cell(1,numel(gtcmeas)); %{measures} [group units x times]
+    for i = 1:numel(gtcmeas)
+        kline{i} = nan(ngu,ntc);
+    end
+    for gu = 1:ngu
+        sel = tmp_sel{k}{guu1(gu)}; %the animal's picked channels (place in chanlist)
+        if grp_ntrials(gu) == 0 || isempty(sel)
+            continue
+        end
+        kuse(end+1) = gu; %#ok<SAGROW>
+        kmap(:,:,gu) = reshape(median(grp_tc_dlin{gu}(:,sel,:),2,'omitnan'), tc_nf, ntc);
+        for i = 1:numel(gtcmeas)
+            if i <= 2
+                dm = gtcmeas{i}{gu}(sel,:) - mean(gtcmeas{i}{gu}(sel,tc_base),2); %offset / exponent: change from pre_ms
+            else
+                dm = gtcmeas{i}{gu}(sel,:); %band powers: already the added power
+            end
+            kline{i}(gu,:) = median(dm,1,'omitnan');
+        end
+    end
+    maplim = max(prctile(abs(kmap(:)),99), eps);
+
+    figure();
+    set(gcf, 'Position', get(0, 'Screensize'));
+    tl = tiledlayout(2*ngrp,numel(gtcmeas),'TileSpacing','compact');
+    title(tl, char(region + "-Probe time course, whisker only, channels by " + tmp_ranklabels(k) + " ShankRank (peak shank +/- 2, top " + ...
+        tmp_maxdepth + " channels), trials grouped by S1 negative peak, both conditions pooled (" + modetxt + ")"), 'Interpreter','none')
+    for g = 1:ngrp
+        cuse = kuse(gugrp(kuse) == g); %this group's units with picked channels
+
+        %the map: mean over this group's animals of each animal's median over its picked channels
+        ax = nexttile(tl, [1 numel(gtcmeas)]);
+        imagesc(ax, tc_t, tc_f, mean(kmap(:,:,cuse),3,'omitnan'))
+        axis(ax,'xy')
+        colormap(ax, bwr)
+        clim(ax, [-maplim maplim])
+        cb = colorbar(ax);
+        cb.Label.String = maplabel;
+        xline(ax, 0, 'k', 'LineWidth',1.5)
+        xline(ax, mixband, '--k')
+        xlabel(ax, 'window centre (ms)')
+        ylabel(ax, 'Hz')
+        title(ax, grp_names(g) + " of the S1-peak ceiling (" + strjoin(cond_names + " " + sum(grp_ncond(cuse,:),1), ", ") + ...
+            " trials): spectrum, per-trial baseline, median over trials, mean of " + numel(cuse) + " animals", 'FontSize',9)
+
+        %the four time courses: one thin line per animal, the mean thick (same y range in every group)
+        for i = 1:numel(gtcmeas)
+            ax = nexttile(tl);
+            hold(ax,'on')
+            patch(ax, mixband([1 2 2 1]), [-1 -1 1 1]*1e6, [0.9 0.9 0.9], 'EdgeColor','none', 'HandleVisibility','off')
+            for gu = cuse
+                plot(ax, tc_t, kline{i}(gu,:), '-', 'Color',anicols(gu,:), 'LineWidth',0.8, 'DisplayName',mice(gumouse(gu)))
+            end
+            plot(ax, tc_t, mean(kline{i}(cuse,:),1,'omitnan'), 'k-', 'LineWidth',2.5, 'DisplayName','mean')
+            yline(ax, 0, ':k', 'HandleVisibility','off')
+            xline(ax, 0, 'k', 'HandleVisibility','off')
+            hold(ax,'off')
+            xlim(ax, [tc_t(1) tc_t(end)])
+            yl = [min(kline{i}(:)) max(kline{i}(:))];
+            if all(isfinite(yl)) && yl(2) > yl(1)
+                ylim(ax, yl + [-0.1 0.25]*diff(yl)) %room at the top for the window bars
+            end
+            %the current analysis windows as bars at the top
+            yl = ylim(ax);
+            hold(ax,'on')
+            for w = 1:nwin
+                plot(ax, winms(w,:), yl(2) - w*0.05*diff(yl)*[1 1], '-', 'Color',wincols(w,:), 'LineWidth',3, 'HandleVisibility','off')
+            end
+            hold(ax,'off')
+            xlabel(ax, 'window centre (ms)')
+            ylabel(ax, linelabels(i))
+            title(ax, grp_names(g) + ": " + tcnames(i), 'FontSize',9)
+        end
+    end
+    lg = legend(ax, 'Orientation','horizontal', 'Interpreter','none');
+    lg.Layout.Tile = 'south';
+end
+drawnow
+
+
+%% Data Visualization: pre-stim power spectrum by S1-peak group (mean over each group's trials)
+
+%the pre-stim spectrum section with the S1-peak groups in place of the conditions: each animal's pooled trials, every
+%channel's multitaper spectrum over prepsd_ms (each trial's own mean out), then the mean over each group's trials (the
+%per-trial spectra aren't kept by the pre-stim section, so they're redone here). Reuses its tapers and frequencies.
+%  figure 1: one axis per animal, its groups (blue weakest to red strongest): V1 = mean over its kept channels (solid),
+%            S1 = mean over all its kept S1 channels (dashed), as the pre-stim section
+%  figure 2: one panel per animal (slider, or the left / right arrow keys): every kept V1 channel in its place on the
+%            probe, one line per group
+disp('Groups: pre-stim spectrum by S1-peak group')
+
+grp_prepsd_v1 = cell(1,ngu); %{group units} [freqs x kept V1 channels] uV^2/Hz, mean over the group's trials
+grp_prepsd_s1 = cell(1,ngu); %{group units} [freqs x kept S1 channels] uV^2/Hz, mean over the group's trials
+for m = 1:nmice
+    if isempty(grp_bin{m})
+        continue
+    end
+    us = grp_units{m};
+    gus = (m-1)*ngrp + (1:ngrp);
+    gus = gus(grp_ntrials(gus) > 0); %the animal's groups with trials
+    for ar = 1:2
+        %V1 (ar = 1) or S1 (ar = 2): the animal's kept channels
+        if ar == 1
+            nch = numel(chanlist{us(1)});
+        else
+            nch = numel(chanlist_s1{us(1)});
+        end
+        for gu = gus
+            if ar == 1
+                grp_prepsd_v1{gu} = zeros(nnz(ps_fkeep), nch);
+            else
+                grp_prepsd_s1{gu} = zeros(nnz(ps_fkeep), nch);
+            end
+        end
+
+        %each channel: every pooled trial's spectrum, then the mean over each group's trials
+        for ch = 1:nch
+            Y0 = [];
+            for u = us
+                if ar == 1
+                    Y0 = [Y0 double(lfp_raw{u}(:, psidx, ch))']; %#ok<AGROW> [samples x pooled trials] uV
+                else
+                    Y0 = [Y0 double(lfp_s1{u}(:, psidx, ch))']; %#ok<AGROW>
+                end
+            end
+            Y0 = Y0 - mean(Y0,1); %each trial's own mean out
+            Pch = zeros(ps_nfft/2+1, size(Y0,2));
+            for j = 1:ps_ntap
+                Y = fft(Y0 .* ps_tapers(:,j), ps_nfft);
+                Pch = Pch + abs(Y(1:ps_nfft/2+1,:)).^2;
+            end
+            Pch = Pch / ps_ntap / fs; %one-sided power spectral density, uV^2/Hz
+            Pch(2:end-1,:) = 2*Pch(2:end-1,:);
+            for gu = gus
+                ing = grp_bin{m} == gugrp(gu);
+                if ar == 1
+                    grp_prepsd_v1{gu}(:,ch) = mean(Pch(ps_fkeep,ing),2); %mean over the group's trials
+                else
+                    grp_prepsd_s1{gu}(:,ch) = mean(Pch(ps_fkeep,ing),2);
+                end
+            end
+        end
+    end
+end
+clear Y0 Y Pch
+
+%--- figure 1: one axis per animal, its groups, V1 solid, S1 dashed ---
+gpsfig = figure();
+set(gpsfig, 'Position', get(0, 'Screensize'));
+tl = tiledlayout(gpsfig, 'flow', 'TileSpacing','compact');
+title(tl, "Pre-stim power spectrum (" + prepsd_ms(1) + " to " + prepsd_ms(2) + " ms) by S1-peak group (% of each animal's " + ...
+    "ceiling, both conditions pooled), mean over the group's trials and all channels: V1 solid, S1 dashed (all kept S1 channels)")
+for m = 1:nmice
+    if isempty(grp_bin{m})
+        continue
+    end
+    ax = nexttile(tl);
+    hold(ax,'on')
+    for g = 1:ngrp
+        gu = (m-1)*ngrp + g;
+        if grp_ntrials(gu) == 0
+            continue
+        end
+        plot(ax, prepsd_f, 10*log10(mean(grp_prepsd_v1{gu},2)), '-', 'Color',grpcols(g,:), 'LineWidth',1.5, ...
+            'DisplayName',"V1 " + grp_names(g) + " (" + gucondtxt(gu) + ")")
+        plot(ax, prepsd_f, 10*log10(mean(grp_prepsd_s1{gu},2)), '--', 'Color',grpcols(g,:), 'LineWidth',1.5, ...
+            'DisplayName',"S1 " + grp_names(g))
+    end
+    hold(ax,'off')
+    set(ax, 'XScale','log')
+    xlim(ax, prepsd_hz)
+    xticks(ax, psfreqticks)
+    xticklabels(ax, string(psfreqticks))
+    xlabel(ax, 'Hz')
+    ylabel(ax, 'dB (uV^2/Hz)')
+    title(ax, mice(m), 'Interpreter','none')
+    legend(ax, 'Location','southwest', 'FontSize',7)
+end
+drawnow
+
+%--- figure 2: each animal's V1 channels in probe layout, one line per group ---
+gpsuse = find(cellfun(@isempty, grp_bin) == false); %animals with groups
+gpsfig2 = figure('WindowKeyPressFcn',@animalslider_keypress); %left / right arrow keys step the slider
+set(gpsfig2, 'Position', get(0, 'Screensize'));
+for a = 1:numel(gpsuse)
+    m = gpsuse(a);
+    gus = (m-1)*ngrp + (1:ngrp);
+    gus = gus(grp_ntrials(gus) > 0); %the animal's groups with trials
+    u1 = guu1(gus(1)); %the animal's probe
+    nrow = size(pmaps{u1},1);
+    nshank = size(pmaps{u1},2);
+
+    %same y range on every channel of the animal (all its groups)
+    allp = [];
+    for gu = gus
+        allp = [allp; 10*log10(grp_prepsd_v1{gu}(:))]; %#ok<AGROW>
+    end
+    pan = uipanel(gpsfig2, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+        'Tag','animalpanel', 'UserData',a, 'Visible', a == 1);
+    for ch = 1:numel(chanlist{u1})
+        ax = subplot(nrow, nshank, (chrow{u1}(ch) - 1)*nshank + chshank{u1}(ch), 'Parent',pan); %this channel's place on the probe
+        hold(ax,'on')
+        for gu = gus
+            plot(ax, prepsd_f, 10*log10(grp_prepsd_v1{gu}(:,ch)), '-', 'Color',grpcols(gugrp(gu),:), 'LineWidth',1, ...
+                'DisplayName',grp_names(gugrp(gu)))
+        end
+        hold(ax,'off')
+        set(ax, 'XScale','log', 'FontSize',6)
+        xlim(ax, prepsd_hz)
+        ylim(ax, [min(allp) max(allp)])
+        xticks(ax, psfreqticks)
+        xticklabels(ax, string(psfreqticks))
+        title(ax, "ch" + chanlist{u1}(ch) + " (shank " + chshank{u1}(ch) + ")", 'FontSize',7)
+    end
+    legend(ax, 'Location','southwest', 'FontSize',6) %on the last channel
+    sgtitle(pan, mice(m) + " " + region + "-Probe: pre-stim power spectrum (" + prepsd_ms(1) + " to " + prepsd_ms(2) + ...
+        " ms) by S1-peak group, mean over the group's trials, dB (uV^2/Hz); " + strjoin(grp_names(gugrp(gus)) + " " + ...
+        grp_ntrials(gus)' + " trials", ", "), 'Interpreter','none')
+end
+
+%the slider (finds the panels by their Tag, so it still works in the saved figure)
+npan = numel(gpsuse);
+if npan > 1
+    uicontrol(gpsfig2, 'Style','text', 'Units','normalized', 'Position',[0.18 0.008 0.11 0.03], ...
+        'String','animal:', 'HorizontalAlignment','right')
+    uicontrol(gpsfig2, 'Style','slider', 'Units','normalized', 'Position',[0.3 0.01 0.4 0.03], ...
+        'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
+        'Callback', @(src,evt) set(findobj(src.Parent,'Tag','animalpanel'), {'Visible'}, ...
+        num2cell(cell2mat(get(findobj(src.Parent,'Tag','animalpanel'),'UserData')) == round(src.Value))));
+end
+drawnow
+
+if plotsave == 1
+    if isfolder([save_directory '\Figures_StochResMulti']) == false
+        mkdir([save_directory '\Figures_StochResMulti'])
+    end
+    savefig(gpsfig,[save_directory '\Figures_StochResMulti\PreStimSpectrum_S1groups_animals'],'compact')
+    savefig(gpsfig2,[save_directory '\Figures_StochResMulti\PreStimSpectrum_S1groups_V1probe'],'compact')
+end
+
+
+%% Data Visualization: every trial of an animal stacked (both conditions), sorted by S1 negative peak
+
+%as the stacked trials above, but one panel per ANIMAL with all its trials (both conditions pooled). It opens sorted by
+%the S1 negative peak (grp_peak, the most negative on top); press s for recording order (the 1st condition's trials,
+%then the 2nd's), s again = sorted. The coloured bar at the left of each trial = its S1-peak group (blue weakest to red
+%strongest), the dot at the right = its condition. Channels:
+%  V1 = the same channel as the stacked trials above (stk_v1ch)
+%  S1 = the channel with the most negative peak of the animal's POOLED trial mean (grp_pkch{m}(1), the groups' first channel)
+%Same bandpass, stretch, spacing and spacing options as the stacked trials above (run that section first). Keys:
+%left / right = animal, up / down = view, i / o = spacing, s = sorted / recording order
+if exist('stk_v1ch','var') == false || exist('grp_bin','var') == false
+    error('The pooled stacked trials need the stacked trials section and the S1-peak groups section run first')
+end
+disp('Groups: stacking every trial of each animal like pancakes, both conditions, sorted by the S1 peak')
+
+%each animal: its two channels, every pooled trial bandpassed (unit by unit, the same order as grp_src)
+grp_stk_v1ch = nan(nmice,1); %raw channel ID shown per animal (NaN = animal left out)
+grp_stk_s1ch = nan(nmice,1);
+grp_stk_v1tr = cell(1,nmice); %{animals} [shown samples x pooled trials] uV, bandpassed V1 channel
+grp_stk_s1tr = cell(1,nmice); %{animals} [shown samples x pooled trials] uV, bandpassed S1 channel
+grpstkuse = []; %animals with a panel
+for m = 1:nmice
+    us = grp_units{m};
+    if isempty(us)
+        continue
+    end
+    v1ch = stk_v1ch(us);
+    v1ch = v1ch(isnan(v1ch) == false); %(the same channel in both units of an animal)
+    if isempty(v1ch)
+        run_notes(end+1) = mice(m) + ": no V1 channel in the stacked trials, left out of the pooled stacked trials"; %#ok<SAGROW>
+        continue
+    end
+    grp_stk_v1ch(m) = v1ch(1);
+    grp_stk_s1ch(m) = grp_pkch{m}(1);
+    for u = us
+        v1tr = filtfilt(stk_sos, stk_g, double(lfp_raw{u}(:,:,chanlist{u} == grp_stk_v1ch(m)))'); % [t_lfp samples x trials] uV
+        s1tr = filtfilt(stk_sos, stk_g, double(lfp_s1{u}(:,:,chanlist_s1{u} == grp_stk_s1ch(m)))');
+        grp_stk_v1tr{m} = [grp_stk_v1tr{m} v1tr(stkidx,:)]; % [shown samples x pooled trials] uV
+        grp_stk_s1tr{m} = [grp_stk_s1tr{m} s1tr(stkidx,:)];
+    end
+    grpstkuse(end+1) = m; %#ok<SAGROW>
+end
+clear v1tr s1tr
+
+%every panel the same y range: room for the animal with the most trials (the same spacing as the stacked trials above)
+maxtr = 1;
+for m = grpstkuse
+    maxtr = max(maxtr, numel(grp_bin{m}));
+end
+xmark = stk_plot_ms(1) + [0; 0.02*diff(stk_plot_ms)]; %ms, the group bars' stretch at the left
+xcond = (stk_plot_ms(2) + 0.01*diff(stk_plot_ms))*[1; 1]; %ms, the condition dots at the right
+
+grpstkfig = figure();
+set(grpstkfig, 'Position', get(0, 'Screensize'));
+for a = 1:numel(grpstkuse)
+    m = grpstkuse(a);
+    ntr = numel(grp_bin{m});
+    offs = -(0:ntr-1)*spacing; % [1 x trials] uV, recording order
+
+    %the heights when sorted: the most negative S1 peak on top
+    [~,ord] = sort(grp_peak{m}, 'ascend'); %trials, most negative first
+    rk = zeros(1,ntr);
+    rk(ord) = 1:ntr; %each trial's place in the sorted stack
+    offs_s = -(rk-1)*spacing; % [1 x trials] uV, sorted
+
+    %every trial at its sorted height (how the figure opens), with its group bar and condition dot
+    pan = uipanel(grpstkfig, 'Units','normalized', 'Position',[0 0.05 1 0.95], 'BorderType','none', ...
+        'Tag','stkpanel', 'UserData',a, 'Visible', a == 1);
+    ax = axes(pan); %#ok<LAXES> a new axes in each panel
+    hold(ax,'on')
+    hv = plot(ax, t_stk, grp_stk_v1tr{m} + offs_s, 'k-', 'LineWidth',0.5, 'Tag','stkline');
+    hs = plot(ax, t_stk, grp_stk_s1tr{m} + offs_s, 'r-', 'LineWidth',0.5, 'Tag','stkline');
+    hg = plot(ax, xmark, [offs_s; offs_s], '-', 'LineWidth',4, 'Tag','stkline'); %one bar per trial
+    hc = plot(ax, xcond, [offs_s; offs_s], 'o', 'MarkerSize',4, 'Tag','stkline'); %one dot per trial
+    %each line remembers [probe (1 = V1, 2 = S1, 0 = the marks, for the view slider), its recording-order height, its sorted height]
+    for tr = 1:ntr
+        hv(tr).UserData = [1 offs(tr) offs_s(tr)];
+        hs(tr).UserData = [2 offs(tr) offs_s(tr)];
+        hg(tr).UserData = [0 offs(tr) offs_s(tr)];
+        hc(tr).UserData = [0 offs(tr) offs_s(tr)];
+        hg(tr).Color = grpcols(grp_bin{m}(tr),:);
+        hc(tr).Color = condcols(grp_cond{m}(tr),:);
+        hc(tr).MarkerFaceColor = condcols(grp_cond{m}(tr),:);
+    end
+    xline(ax, 0, 'b', 'LineWidth',1) %stim onset
+    hold(ax,'off')
+    xlim(ax, [stk_plot_ms(1) stk_plot_ms(2) + 0.02*diff(stk_plot_ms)])
+    ylim(ax, [-(maxtr-1)*spacing - 2*spacing, 2*spacing]) %the same for every animal, so they compare
+
+    %trial labels for both orders ("Normal 12" = row 12 of that condition's lfp_raw / lfp_s1), kept in the axes for the
+    %s key (yticks has to go low to high)
+    trlab = cond_names(grp_cond{m})' + " " + grp_src{m}(:,2); % [trials x 1]
+    tickstep = max(1, round(ntr/25)); %don't label every trial when there are hundreds
+    tk = struct();
+    tk.ticks = {fliplr(offs(1:tickstep:ntr)), fliplr(-((1:tickstep:ntr)-1)*spacing)};
+    tk.labels = {flipud(trlab(1:tickstep:ntr)), flipud(trlab(ord(1:tickstep:ntr)))};
+    tk.ylabels = {'trial (condition, row of lfp\_raw / lfp\_s1), recording order', ...
+        'trial (condition, row of lfp\_raw / lfp\_s1), sorted by the S1 negative peak, most negative on top'};
+    set(ax, 'Tag','stkax', 'UserData',tk)
+    yticks(ax, tk.ticks{2})
+    yticklabels(ax, tk.labels{2})
+    ylabel(ax, tk.ylabels{2})
+    xlabel(ax, 'ms')
+
+    %legend: the two channels, each group and each condition present
+    hleg = [hv(1) hs(1)];
+    legtxt = ["V1 ch" + grp_stk_v1ch(m), "S1 ch" + grp_stk_s1ch(m)];
+    for g = 1:ngrp
+        first = find(grp_bin{m} == g, 1);
+        if isempty(first) == false
+            hleg(end+1) = hg(first); %#ok<SAGROW>
+            legtxt(end+1) = "S1 peak " + grp_names(g) + " of the ceiling"; %#ok<SAGROW>
+        end
+    end
+    for con = 1:ncond
+        first = find(grp_cond{m} == con, 1);
+        if isempty(first) == false
+            hleg(end+1) = hc(first); %#ok<SAGROW>
+            legtxt(end+1) = cond_names(con); %#ok<SAGROW>
+        end
+    end
+    legend(ax, hleg, legtxt, 'Location','northeastoutside')
+    gus = (m-1)*ngrp + (1:ngrp);
+    title(ax, {char(mice(m) + ": all " + ntr + " trials, both conditions (" + strjoin(cond_names + " " + sum(grp_ncond(gus,:),1), ", ") + ...
+        "), " + stk_hz(1) + "-" + stk_hz(2) + " Hz bandpass"), ...
+        char("V1 (black): ch" + grp_stk_v1ch(m) + ", as the stacked trials above   |   S1 (red): ch" + grp_stk_s1ch(m) + ...
+        " (most negative peak of the pooled trial mean, " + rk_peak_ms(1) + "-" + rk_peak_ms(2) + " ms; ceiling " + ...
+        compose("%.1f",grp_ceiling(m)) + " uV)")}, 'Interpreter','none')
+end
+
+%the animal slider (finds the panels by their Tag, so it still works in the saved figure)
+npan = numel(grpstkuse);
+if npan > 1
+    uicontrol(grpstkfig, 'Style','text', 'Units','normalized', 'Position',[0.02 0.008 0.08 0.03], ...
+        'String','animal:', 'HorizontalAlignment','right')
+    uicontrol(grpstkfig, 'Style','slider', 'Units','normalized', 'Position',[0.11 0.01 0.35 0.03], ...
+        'Min',1, 'Max',npan, 'Value',1, 'SliderStep',[1 1]/(npan-1), 'Tag','animalslider', ...
+        'Callback', @(src,evt) set(findobj(src.Parent,'Tag','stkpanel'), {'Visible'}, ...
+        num2cell(cell2mat(get(findobj(src.Parent,'Tag','stkpanel'),'UserData')) == round(src.Value))));
+end
+
+%the view slider: 1 = V1, 2 = probe 2 (S1), 3 = both. The probe hidden is 3 - view (view 3 hides none, the marks never)
+uicontrol(grpstkfig, 'Style','text', 'Units','normalized', 'Position',[0.5 0.008 0.2 0.03], ...
+    'String','view (1 = V1, 2 = probe 2, 3 = both):', 'HorizontalAlignment','right')
+uicontrol(grpstkfig, 'Style','slider', 'Units','normalized', 'Position',[0.71 0.01 0.2 0.03], ...
+    'Min',1, 'Max',3, 'Value',3, 'SliderStep',[0.5 0.5], 'Tag','viewslider', ...
+    'Callback', @(src,evt) set(findobj(src.Parent,'Tag','stkline'), {'Visible'}, ...
+    num2cell(cellfun(@(u) u(1), get(findobj(src.Parent,'Tag','stkline'),'UserData')) ~= 3 - round(src.Value))));
+
+%the spacing (i / o keys) and the order (s key), top left
+uicontrol(grpstkfig, 'Style','text', 'Units','normalized', 'Position',[0.005 0.96 0.2 0.03], 'Tag','spacinglabel', ...
+    'UserData',struct('opts',stk_spacings, 'i',spi, 'unit','uV'), 'HorizontalAlignment','left', ...
+    'String',"spacing: " + spacing + " uV, every panel (i / o = more / less)")
+uicontrol(grpstkfig, 'Style','text', 'Units','normalized', 'Position',[0.21 0.96 0.2 0.03], 'Tag','sortlabel', ...
+    'UserData',1, 'HorizontalAlignment','left', 'String','order: sorted (s = back)') %UserData 1 = sorted, 0 = recording order
+set(grpstkfig, 'WindowKeyPressFcn',@animalslider_keypress) %left / right = animal, up / down = view, i / o = spacing, s = order
+drawnow
+
+if plotsave == 1
+    if isfolder([save_directory '\Figures_StochResMulti']) == false
+        mkdir([save_directory '\Figures_StochResMulti'])
+    end
+    savefig(grpstkfig,[save_directory '\Figures_StochResMulti\StackedTrials_S1groups_V1vsS1'],'compact')
+end
+
+
+
 %% Post-run report
 
 %everything worth knowing about the run in one place (also saved with the results)
@@ -1881,10 +2982,16 @@ for u = 1:nunit
 end
 report(end+1) = "";
 report(end+1) = "V1 LFP held in memory: " + compose("%.2f",lfpgb) + " GB";
+%the S1-peak groups (condition-agnostic part)
+if exist('report_grp','var') == true
+    report(end+1) = "";
+    report = [report(:); report_grp(:)]; %(:) = both columns, (end+1) grows them into rows
+end
 if isempty(run_notes) == false
     report(end+1) = "";
     report(end+1) = "Notes:";
-    report = [report; "   " + run_notes];
+    % report = [report; "   " + run_notes]; %commented out: both are rows grown by (end+1), so this only worked with as many notes as report lines
+    report = [report(:); "   " + run_notes(:)];
 end
 disp(join(report, newline))
 
@@ -3961,7 +5068,8 @@ disp(join(report, newline))
 function animalslider_keypress(fig,evt)
 %keys for the slider figures, no need to click a slider bar first: left / right = previous / next animal (the
 %'animalslider'), up / down = the 'viewslider' if the figure has one (stacked trials: V1 / probe 2 / both).
-%i / o = the stacked trials only: next bigger / smaller spacing of the 'spacinglabel' options, every panel at once
+%i / o = the stacked trials only: next bigger / smaller spacing of the 'spacinglabel' options, every panel at once.
+%s = the pooled stacked trials only (the figure with a 'sortlabel'): sorted by the S1 peak <-> recording order
 switch evt.Key
     case {'i','o'}
         lab = findobj(fig,'Tag','spacinglabel');
@@ -3974,22 +5082,71 @@ switch evt.Key
             return
         end
         r = sp.opts(newi) / sp.opts(sp.i); %every height scales by this
-        %move every trace from its old height to its new one (UserData = [probe, height])
+        %which stored height the traces sit at now: 0 = recording order (also a figure without the s key), 1 = sorted
+        now_s = 0;
+        slab = findobj(fig,'Tag','sortlabel');
+        if isempty(slab) == false
+            now_s = slab.UserData;
+        end
+        % %move every trace from its old height to its new one (UserData = [probe, height])
+        % %commented out: the pooled stacked trials store two heights, handled below for both kinds
+        % lns = findobj(fig,'Tag','stkline');
+        % for k = 1:numel(lns)
+        %     u = lns(k).UserData;
+        %     lns(k).YData = lns(k).YData + u(2)*(r-1);
+        %     lns(k).UserData(2) = u(2)*r;
+        % end
+        %move every trace from its current height to its new one, and scale its stored heights (UserData = [probe,
+        %height], or with the s key [probe, recording height, sorted height])
         lns = findobj(fig,'Tag','stkline');
         for k = 1:numel(lns)
             u = lns(k).UserData;
-            lns(k).YData = lns(k).YData + u(2)*(r-1);
-            lns(k).UserData(2) = u(2)*r;
+            lns(k).YData = lns(k).YData + u(2 + now_s)*(r-1);
+            lns(k).UserData(2:end) = u(2:end)*r;
         end
-        %and every panel's y range and trial labels (the labels stay, their places scale)
+        %and every panel's y range and trial labels (the labels stay, their places scale; with the s key both orders')
         axs = findobj(fig,'Tag','stkax');
         for k = 1:numel(axs)
             ylim(axs(k), ylim(axs(k))*r)
-            yticks(axs(k), yticks(axs(k))*r)
+            tk = axs(k).UserData;
+            if isstruct(tk) == true
+                tk.ticks = {tk.ticks{1}*r, tk.ticks{2}*r};
+                axs(k).UserData = tk;
+                yticks(axs(k), tk.ticks{1 + now_s})
+            else
+                yticks(axs(k), yticks(axs(k))*r)
+            end
         end
         sp.i = newi;
         lab.UserData = sp;
         lab.String = "spacing: " + sp.opts(newi) + " " + sp.unit + ", every panel (i / o = more / less)";
+        return
+    case 's'
+        lab = findobj(fig,'Tag','sortlabel');
+        if isempty(lab) == true
+            return %not the pooled stacked-trials figure
+        end
+        lab.UserData = 1 - lab.UserData; %0 = recording order, 1 = sorted
+        now_s = lab.UserData;
+        %move every trace from its old height to its new one (UserData = [probe, recording height, sorted height])
+        lns = findobj(fig,'Tag','stkline');
+        for k = 1:numel(lns)
+            u = lns(k).UserData;
+            lns(k).YData = lns(k).YData - u(3 - now_s) + u(2 + now_s);
+        end
+        %and the trial labels of every panel
+        axs = findobj(fig,'Tag','stkax');
+        for k = 1:numel(axs)
+            tk = axs(k).UserData;
+            yticks(axs(k), tk.ticks{1 + now_s})
+            yticklabels(axs(k), tk.labels{1 + now_s})
+            ylabel(axs(k), tk.ylabels{1 + now_s})
+        end
+        if now_s == 1
+            lab.String = 'order: sorted (s = back)';
+        else
+            lab.String = 'order: recording (s = sort)';
+        end
         return
     case 'rightarrow'
         tag = 'animalslider';
