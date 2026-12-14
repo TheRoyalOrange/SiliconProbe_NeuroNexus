@@ -55,7 +55,7 @@
 %   User-set config (Setup section): mice, region, condition groups + whisker-only condition, directories, V1 channel
 %     positions, V1 channel groups (v1grp_labels, v1grp_shankpm, v1grp_maxdepth), S1 shanks, S1 peak whisker shank
 %     (s1w_label, s1w_ntop), windows (ms), alignment (fstar_hz, b_maxpass, n_null), n_thin, spectrum settings, L vs LW tests (test_bands, fdr_q), plot_spectra,
-%     plot_trialcorr, plot_align, plotsave
+%     plot_trialcorr, plot_align, plot_ancolor, plotsave
 %   <spike_dir>\<animal>\<animal>-<stim>-spiking_results.mat, picked with uipickfiles (one picker per condition, all
 %     animals at once; an animal's files of one condition are pooled, e.g. the _2 blocks). Saved -v7.3, read with matfile:
 %     stim_spike_stimchunks (double 0/1, trials x samples x channels) - 1 at each threshold crossing onset, 30 kHz,
@@ -281,6 +281,10 @@ plot_trialcorr = 1;
 plot_align = 1;
     % 0 = no
     % 1 = yes
+%color each animal's line in the bar plots (legend of the animals)?
+plot_ancolor = 1;
+    % 0 = grey, every animal the same
+    % 1 = one color per animal
 %save the figures? (.fig, sliders still work)
 plotsave = 0;
     % 0 = no
@@ -1386,15 +1390,18 @@ end
 %% Data Visualization: trial-to-trial correlation over the V1 channel groups, L vs LW across animals
 
 %one tile per V1 channel group (the first = the main one): for each L/LW pair, a bar per condition = the mean over the
-%animals +/- SEM over the animals, each animal's L and LW joined by a grey line (its mean over the group's channels)
+%animals +/- SEM over the animals, each animal's L and LW joined by a line (its mean over the group's channels): grey,
+%or its own color with plot_ancolor (the same color in every tile, legend of the animals)
 if plot_trialcorr == 1
+    ancol = hsv2rgb([((0:nmice-1)' + 0.5)/nmice, ones(nmice,1), 0.8*ones(nmice,1)]); %one color per animal: nmice evenly spaced hues, half a step off pure red (LW)
+    hlan = gobjects(nmice,1); %the animals' lines, for the legend
     tcgfig = figure();
     set(tcgfig, 'Position', get(0, 'Screensize'));
     tl = tiledlayout(1, ngrp, 'TileSpacing','compact');
     title(tl, ["Trial-to-trial correlation of the spike rate, " + align_ms(1) + " to " + align_ms(2) + " ms post stimulus (smoothed " + ...
         smooth_ms + " ms), trials not aligned, within each file"; ...
         "each animal = mean over the V1 channel group's channels (peak shank +/- " + v1grp_shankpm + ", top " + v1grp_maxdepth + ...
-        " each) of each channel's mean over its files; bars = mean over the animals +/- SEM, grey = one animal"], 'Interpreter','none')
+        " each) of each channel's mean over its files; bars = mean over the animals +/- SEM, line = one animal"], 'Interpreter','none')
     for k = 1:ngrp
         grptxt = "main group";
         if k > 1
@@ -1412,7 +1419,14 @@ if plot_trialcorr == 1
                 bar(ax, xs(i), tcz_all(con,k), 0.7, 'FaceColor',condcol(con,:), 'EdgeColor','none', 'FaceAlpha',0.6)
                 errorbar(ax, xs(i), tcz_all(con,k), tcz_all_sem(con,k), 'k', 'LineStyle','none', 'CapSize',6)
             end
-            plot(ax, xs, tcz_an(:,pairs(pp,:),k)', '-o', 'Color',[0.5 0.5 0.5], 'MarkerSize',4, 'MarkerFaceColor',[0.5 0.5 0.5])
+            if plot_ancolor == 1
+                %each animal's line in its own color
+                for ia = 1:nmice
+                    hlan(ia) = plot(ax, xs, tcz_an(ia,pairs(pp,:),k), '-o', 'Color',ancol(ia,:), 'MarkerSize',4, 'MarkerFaceColor',ancol(ia,:));
+                end
+            else
+                plot(ax, xs, tcz_an(:,pairs(pp,:),k)', '-o', 'Color',[0.5 0.5 0.5], 'MarkerSize',4, 'MarkerFaceColor',[0.5 0.5 0.5])
+            end
             dtxt(pp) = string(pairnames{pp}) + ": mean LW - L = " + sprintf('%.3f', st_tc_diff(pp,k)) + " z" + newline + ...
                 "paired t-test across animals, n = " + st_tc_n(pp,k) + ", t = " + sprintf('%.2f', st_tc_t(pp,k)) + ", p = " + sprintf('%.3g', st_tc_p(pp,k));
             xt = [xt xs]; %#ok<AGROW>
@@ -1424,6 +1438,9 @@ if plot_trialcorr == 1
         xlim(ax, [0 3*npair])
         ylabel(ax, 'Fisher z')
         title(ax, [v1grp_labels(k) + " ShankRank channels (" + grptxt + ")"; dtxt], 'FontWeight','normal', 'Interpreter','none')
+        if plot_ancolor == 1
+            legend(ax, hlan, mice, 'Location','eastoutside', 'Interpreter','none', 'FontSize',7)
+        end
     end
     drawnow
     if plotsave == 1
@@ -1706,14 +1723,17 @@ fprintf('TrialCorr count-matched execution time: %.2f seconds\n', elapsed_time);
 %% Data Visualization: trial correlation over the V1 channel groups, L vs LW at matched spike count
 
 %as the group figure, on the thinned (spike-count matched) values: one tile per V1 channel group, for each L/LW pair a
-%bar per condition = the mean over the animals +/- SEM, each animal's L and LW joined by a grey line
+%bar per condition = the mean over the animals +/- SEM, each animal's L and LW joined by a line (grey, or its own color
+%with plot_ancolor)
 if plot_trialcorr == 1
+    ancol = hsv2rgb([((0:nmice-1)' + 0.5)/nmice, ones(nmice,1), 0.8*ones(nmice,1)]); %one color per animal: nmice evenly spaced hues, half a step off pure red (LW)
+    hlan = gobjects(nmice,1); %the animals' lines, for the legend
     tcmfig = figure();
     set(tcmfig, 'Position', get(0, 'Screensize'));
     tl = tiledlayout(1, ngrp, 'TileSpacing','compact');
     title(tl, ["Trial-to-trial correlation at matched spike count: the higher-firing condition thinned to the other's mean count " + ...
         "(per animal x channel, mean over " + n_thin + " random draws), " + align_ms(1) + " to " + align_ms(2) + " ms, within each file"; ...
-        "each animal = mean over the V1 channel group's channels; bars = mean over the animals +/- SEM, grey = one animal"], 'Interpreter','none')
+        "each animal = mean over the V1 channel group's channels; bars = mean over the animals +/- SEM, line = one animal"], 'Interpreter','none')
     for k = 1:ngrp
         grptxt = "main group";
         if k > 1
@@ -1731,7 +1751,14 @@ if plot_trialcorr == 1
                 bar(ax, xs(i), tczm_all(con,k), 0.7, 'FaceColor',condcol(con,:), 'EdgeColor','none', 'FaceAlpha',0.6)
                 errorbar(ax, xs(i), tczm_all(con,k), tczm_all_sem(con,k), 'k', 'LineStyle','none', 'CapSize',6)
             end
-            plot(ax, xs, tczm_an(:,pairs(pp,:),k)', '-o', 'Color',[0.5 0.5 0.5], 'MarkerSize',4, 'MarkerFaceColor',[0.5 0.5 0.5])
+            if plot_ancolor == 1
+                %each animal's line in its own color
+                for ia = 1:nmice
+                    hlan(ia) = plot(ax, xs, tczm_an(ia,pairs(pp,:),k), '-o', 'Color',ancol(ia,:), 'MarkerSize',4, 'MarkerFaceColor',ancol(ia,:));
+                end
+            else
+                plot(ax, xs, tczm_an(:,pairs(pp,:),k)', '-o', 'Color',[0.5 0.5 0.5], 'MarkerSize',4, 'MarkerFaceColor',[0.5 0.5 0.5])
+            end
             dtxt(pp) = string(pairnames{pp}) + ": mean LW - L = " + sprintf('%.3f', st_tcm_diff(pp,k)) + " z" + newline + ...
                 "paired t-test across animals, n = " + st_tcm_n(pp,k) + ", t = " + sprintf('%.2f', st_tcm_t(pp,k)) + ", p = " + sprintf('%.3g', st_tcm_p(pp,k));
             xt = [xt xs]; %#ok<AGROW>
@@ -1743,6 +1770,9 @@ if plot_trialcorr == 1
         xlim(ax, [0 3*npair])
         ylabel(ax, 'Fisher z')
         title(ax, [v1grp_labels(k) + " ShankRank channels (" + grptxt + "), spike-count matched"; dtxt], 'FontWeight','normal', 'Interpreter','none')
+        if plot_ancolor == 1
+            legend(ax, hlan, mice, 'Location','eastoutside', 'Interpreter','none', 'FontSize',7)
+        end
     end
     drawnow
     if plotsave == 1
@@ -2382,17 +2412,20 @@ end
 %% Data Visualization: aligned trial correlation, L vs LW (tests and the shuffle null)
 
 %1) one column per V1 channel group (the first = the main one): row 1 = aligned trial correlation, row 2 = the same at
-%matched spike count (bars = mean over the animals +/- SEM, grey = one animal, paired t-test across animals in the
-%title, + the shuffle-null p of LW - L in row 1), row 3 = the mixed model (every trial, first pair).
+%matched spike count (bars = mean over the animals +/- SEM, line = one animal, grey or its own color with plot_ancolor,
+%paired t-test across animals in the title, + the shuffle-null p of LW - L in row 1), row 3 = the mixed model (every
+%trial, first pair).
 %2) the shuffle null: per group, histograms of the null (first pair) for each condition's gain and LW - L of the gain
 %and of r_aligned, the observed value as a red line, p in the title
 if plot_align == 1
+    ancol = hsv2rgb([((0:nmice-1)' + 0.5)/nmice, ones(nmice,1), 0.8*ones(nmice,1)]); %one color per animal: nmice evenly spaced hues, half a step off pure red (LW)
+    hlan = gobjects(nmice,1); %the animals' lines, for the legend
     afig = figure();
     set(afig, 'Position', get(0, 'Screensize'));
     tl = tiledlayout(3, ngrp, 'TileSpacing','compact');
     title(tl, ["Aligned trial-to-trial correlation (pairwise consensus shifts on kept channel 2 of the peak " + v1grp_labels(1) + ...
         " shank), " + align_ms(1) + " to " + align_ms(2) + " ms, within each file"; ...
-        "each animal = mean over the V1 channel group's channels; bars = mean over the animals +/- SEM, grey = one animal"], 'Interpreter','none')
+        "each animal = mean over the V1 channel group's channels; bars = mean over the animals +/- SEM, line = one animal"], 'Interpreter','none')
     rowvals = {alB_an, tczma_an};
     rowall = {alB_all, tczma_all};
     rowsem = {alB_all_sem, tczma_all_sem};
@@ -2415,7 +2448,14 @@ if plot_align == 1
                     bar(ax, xs(i), rowall{row}(con,k), 0.7, 'FaceColor',condcol(con,:), 'EdgeColor','none', 'FaceAlpha',0.6)
                     errorbar(ax, xs(i), rowall{row}(con,k), rowsem{row}(con,k), 'k', 'LineStyle','none', 'CapSize',6)
                 end
-                plot(ax, xs, rowvals{row}(:,pairs(pp,:),k)', '-o', 'Color',[0.5 0.5 0.5], 'MarkerSize',4, 'MarkerFaceColor',[0.5 0.5 0.5])
+                if plot_ancolor == 1
+                    %each animal's line in its own color
+                    for ia = 1:nmice
+                        hlan(ia) = plot(ax, xs, rowvals{row}(ia,pairs(pp,:),k), '-o', 'Color',ancol(ia,:), 'MarkerSize',4, 'MarkerFaceColor',ancol(ia,:));
+                    end
+                else
+                    plot(ax, xs, rowvals{row}(:,pairs(pp,:),k)', '-o', 'Color',[0.5 0.5 0.5], 'MarkerSize',4, 'MarkerFaceColor',[0.5 0.5 0.5])
+                end
                 if row == 1
                     dtxt(pp) = string(pairnames{pp}) + ": mean LW - L = " + sprintf('%.3f', st_tca_diff(pp,k)) + " z" + newline + ...
                         "paired t-test across animals, n = " + st_tca_n(pp,k) + ", t = " + sprintf('%.2f', st_tca_t(pp,k)) + ", p = " + sprintf('%.3g', st_tca_p(pp,k)) + ...
@@ -2433,6 +2473,9 @@ if plot_align == 1
             xlim(ax, [0 3*npair])
             ylabel(ax, 'Fisher z')
             title(ax, [v1grp_labels(k) + " ShankRank channels (" + grptxt + "), " + rowname(row); dtxt], 'FontWeight','normal', 'Interpreter','none')
+            if plot_ancolor == 1
+                legend(ax, hlan, mice, 'Location','eastoutside', 'Interpreter','none', 'FontSize',7)
+            end
         end
     end
 
