@@ -9,7 +9,9 @@
 %     2. feature table: the clustering features (clust_feats) log / asinh
 %        transformed, then scaled by the pooled median and IQR (never per
 %        recording). Shape features (curvature, velocity, its R^2) only for events
-%        with min_shanks or more. Categorical flags stay out and describe clusters
+%        with min_shanks or more. Categorical flags stay out and describe clusters.
+%        spec_weight = 1 (testing) then divides each scaled spectral feature by
+%        sqrt(number of spectral features used), in every run
 %     3. PCA on the events that have every feature, 3-5 components by parallel
 %        analysis; every event gets PC scores from the features it does have
 %     4. Gaussian mixture (diagonal covariance) for K = 2-4, K picked by BIC among
@@ -18,7 +20,8 @@
 %     5. stability: bootstrap within each recording + leave-one-recording-out,
 %        events below post_min posterior = ambiguous
 %     6. null: shank onsets shuffled within each event, shape features
-%        recomputed, the whole pipeline run again (n_null times)
+%        recomputed (0 if their range is under curv_min_range_ms, as in
+%        Features), the whole pipeline run again (n_null times)
 %     7. counts / rates / proportions per recording, a Poisson test of whether
 %        the cluster mix differs across recordings + a permutation test, Poisson
 %        bootstrap intervals on the rates
@@ -33,17 +36,24 @@
 %   feat_file (string) - <animal>-EventFeatures.mat from OscillationEvents_Features. Loaded:
 %     eventFeatures (cell, 1 x probes) - table per probe, one row per prbEvent,
 %       columns used: file, onset_ms, n_shanks, shank_onset_ms ([events x shanks]
-%       ms, NaN = shank not taking part), prop_label, earliest_interior,
+%       ms, half-peak onsets, NaN = shank without one), shank_onset_range_ms, prop_label, earliest_interior,
 %       n_init_shanks, probe_state, simultaneous, probe_lag_ms, stim_during, and
 %       every name in clust_feats
 %     fileReport (table, files rows) - .rec_s (s) and .condition, row = file index
 %     settings (struct) - .detect.edge_s (s), .detect.lo_mad, .z_thr,
-%       .shank_pitch (mm), .probes
+%       .shank_pitch (mm), .probes, .curv_min_range_ms (ms)
+%     Files made before on50 / bandpow / curv_min_range_ms existed won't load,
+%     run OscillationEvents_Features again
 %   thr_check (0/1), thr2_file (string) - a second EventFeatures .mat made with a
 %     different detection threshold (same contents as feat_file)
 %   prb (int) - which probe table (position in the Features run's probes)
 %   clust_feats (cell, features x 2) - table column name + transform ('log',
 %     'asinh', 'none'); shape_feats (cell) - the ones only kept with min_shanks
+%   band_measure (1 or 2) - cluster on bandpow_* (event vs quiet periods) or
+%     bandshare_* (share of the event's total power). clust_feats and spec_feats
+%     list the bandpow names, 2 swaps them
+%   spec_weight (0/1, temporary testing toggle) - turn the spectral features down;
+%     spec_feats (cell) - which features count as spectral
 %   min_shanks, npc_range, n_pa, Krange, gmm_reps, gmm_reps_boot, gmm_reg,
 %     n_boot, stab_frac, jac_min, post_min, n_null, n_boot_null, min_test,
 %     n_perm, n_boot_rate, rng_seed - see the setup section
@@ -51,9 +61,11 @@
 % Outputs:
 %   dset (struct, 1 x 1 or 2: real, threshold check) - .tab (event table, events
 %     with a crossing), .rec (file index per event), .X ([events x features] raw
-%     clustering features, NaN = missing), .shape_ok, .dur_min (files x 1, min)
+%     clustering features, NaN = missing), .shape_ok (min_shanks shanks or more
+%     with an onset in shank_onset_ms), .near_simul, .dur_min (files x 1, min)
 %   fits (struct, 1 x runs: real, [thr2], nulls) - per run: .type, .Xt
-%     (transformed), .med, .sc (scaling), .Z (scaled), .W (PCA coefficients),
+%     (transformed), .med, .sc (scaling), .Z (scaled, not weighted), .feat_wt
+%     ([1 x features] weights), .W (PCA coefficients, of Z.*feat_wt),
 %     .latent, .pa95, .npc, .mu, .pc_names, .S ([events x npc] scores), .gm
 %     ({1 x Kmax} gmdistribution), .bic, .ord (cluster order, biggest first),
 %     .stab ({K} [boots x clusters] matched Jaccard), .stab_frac, .pass, .K,
@@ -66,10 +78,10 @@
 %     ambiguous); testReport (table) - G test (= Poisson GLM deviance test of
 %     cluster x recording) and permutation p
 %   clusterProfile, clusterProfile_z (tables) - mean of each feature per cluster,
-%     raw units / scaled; labelOverlap, flagProfile (tables) - derived labels and flags per cluster
+%     raw units / scaled (both without spec_weight); labelOverlap, flagProfile (tables) - derived labels and flags per cluster
 %   kReport, stabReport, loroReport, nullReport, thrReport, qcReport (tables)
-%   Saved (savecls = 1): <animal>-EventClasses-probe<N>.mat (all of the above +
-%     settings_cls) and <animal>-EventClasses-probe<N>.csv (classTable)
+%   Saved (savecls = 1): <animal>-EventClasses-probe<N>-<bandpow or bandshare>-specweight<0 or 1>.mat
+%     (all of the above + settings_cls) and the same name .csv (classTable)
 %
 % Dependencies: OscillationEvents_Features.m (feat_file, and thr2_file for the
 %   threshold check), Statistics and Machine Learning Toolbox (pca, fitgmdist,
@@ -140,20 +152,31 @@ plotfigs = 1;
 %   'asinh' = log-like squash that keeps the sign, for heavy-tailed signed features
 %   'none'  = as is
 %features that are all NaN (e.g. mua_z_med when Features ran with MUA = 0) get dropped automatically
+%keep last_shank out: it's a shank number (a position), not a size. It stays in the event table
+%source_depth_mm is out too (depth_centroid_mm covers depth, using every channel), it also stays in the event table
+%rise_med_ms and decay_med_ms are kept next to t_centroid and t_crest for comparison
 clust_feats = { ...
     'dur_ms'          'log'
     'iei_ms'          'log'
     'rise_med_ms'     'log'
     'decay_med_ms'    'log'
+    't_centroid'      'none'
+    't_crest'         'none'
     'frac_ch'         'none'
     'n_shanks'        'none'
     'foot_shank_mm'   'none'
     'foot_depth_mm'   'none'
+    'shank_centroid_mm' 'none'
+    'depth_centroid_mm' 'none'
+    'spatial_crest'   'none'
     'peak_z'          'log'
     'rms_sum'         'log'
     'peak_hz'         'log'
     'hm_width_oct'    'none'
-    'source_depth_mm' 'none'
+    'bandpow_4_8'     'none'
+    'bandpow_8_15'    'none'
+    'bandpow_15_25'   'none'
+    'bandpow_25_45'   'none'
     'other_overlap'   'none'
     'mua_z_med'       'asinh'
     'curvature'       'asinh'
@@ -162,6 +185,17 @@ clust_feats = { ...
     };
 shape_feats = {'curvature','velocity_mm_ms','velocity_r2'}; %only kept for events with min_shanks or more (the ones the null shuffles)
 min_shanks = 3; %same as min_shanks_label in OscillationEvents_Features
+
+%Which band power goes into the clustering? (never both at once, they measure the same thing)
+band_measure = 1;
+    % 1 = bandpow, event vs quiet periods (log10 ratio, bigger events score higher in every band)
+    % 2 = bandshare, share of the event's total power (0-1, leaves event size out)
+
+%TEMPORARY, for testing: turn the spectral features down so the group of them doesn't outvote the rest?
+spec_weight = 1;
+    % 0 = no, every feature counts the same
+    % 1 = yes, each scaled spectral feature gets divided by sqrt(number of spectral features used)
+spec_feats = {'bandpow_4_8','bandpow_8_15','bandpow_15_25','bandpow_25_45','peak_hz','hm_width_oct'}; %which features are spectral
 
 %%%Analysis details%%%
 npc_range = [3 5]; %keep this many principal components at least / at most (parallel analysis picks inside it)
@@ -190,6 +224,14 @@ rng_seed = 1; %same random numbers every run, so results repeat
 
 %%%nothing else to fill in%%%
 
+%swap the bandpow features for the bandshare ones if you picked those
+band_name = 'bandpow'; %goes in the file name
+if band_measure == 2
+    band_name = 'bandshare';
+    clust_feats(:,1) = strrep(clust_feats(:,1),'bandpow_','bandshare_');
+    spec_feats = strrep(spec_feats,'bandpow_','bandshare_');
+end
+
 
 %% Data Extraction: Load the event features (and the second-threshold ones if asked)
 files_in = {feat_file};
@@ -216,7 +258,9 @@ for d = 1:numel(files_in)
     dset(d).fileReport = L.fileReport;
     dset(d).settings = L.settings;
     dset(d).dur_min = (L.fileReport.rec_s - 2*L.settings.detect.edge_s)/60; %min, oshkosh skips edge_s at both ends
-    dset(d).shape_ok = tab.n_shanks >= min_shanks; %enough shanks for the shape features
+    %dset(d).shape_ok = tab.n_shanks >= min_shanks;  <- replaced: n_shanks also counts shanks without a half-peak onset, which the shape features can't use
+    dset(d).shape_ok = sum(isnan(tab.shank_onset_ms) == false,2) >= min_shanks; %enough shanks for the shape features
+    dset(d).near_simul = dset(d).shape_ok & tab.shank_onset_range_ms < L.settings.curv_min_range_ms; %shape features set to 0 by OscillationEvents_Features
 
     %raw clustering features, one row per event
     X = zeros(height(tab),size(clust_feats,1)); % [events x features]
@@ -234,6 +278,13 @@ feats = clust_feats(allnan == false,1)';
 ftrans = clust_feats(allnan == false,2)';
 nf = numel(feats);
 isshape = ismember(feats,shape_feats);
+
+%weight of each feature, applied after the median/IQR scaling (before it, the scaling would undo it)
+isspec = ismember(feats,spec_feats);
+feat_wt = ones(1,nf); % [1 x nf]
+if spec_weight == 1
+    feat_wt(isspec) = 1/sqrt(sum(isspec));
+end
 
 for d = 1:numel(dset)
     X = dset(d).X(:,allnan == false);
@@ -269,6 +320,7 @@ end
 
 so = dset(1).tab.shank_onset_ms; % [events x shanks] ms, NaN = shank not taking part
 shank_pitch = dset(1).settings.shank_pitch; %mm
+curv_min_range_ms = dset(1).settings.curv_min_range_ms; %ms, the cutoff the Features run used, so real and null get the same rule
 iC = find(strcmp(feats,'curvature'));
 iV = find(strcmp(feats,'velocity_mm_ms'));
 iR = find(strcmp(feats,'velocity_r2'));
@@ -280,6 +332,12 @@ for nn = 1:n_null
         T = so(ev,shks)';
         T = T(randperm(numel(T))); %the shuffle: same onsets, random shanks
         X = (shks(:)-1)*shank_pitch; %shank position, mm
+
+        %near-simultaneous onsets: all 0, like the real ones (shuffling doesn't change the range, so it's the same events)
+        if max(T) - min(T) < curv_min_range_ms
+            Xn(ev,[iV iR iC]) = 0;
+            continue
+        end
 
         %same formulas as OscillationEvents_Features
         pv = polyfit(T,X,1); %X = a + v*T, v in mm/ms
@@ -354,15 +412,16 @@ for r = 1:nrun
     sc(fb) = sd(fb);
     sc(sc == 0) = 1; %a constant feature, it's all 0 after centering anyway
     Z = (Xt - med)./sc; % [events x nf]
+    Zw = Z.*feat_wt; %weighted copy for the PCA and the clustering. Z stays unweighted for the cluster profiles
 
     %PCA on the events that have every feature
-    cc = all(isnan(Z) == false,2);
+    cc = all(isnan(Zw) == false,2);
     ncc = sum(cc);
-    [W,~,latent] = pca(Z(cc,:)); %W [nf x components]. More outputs would make pca warn about collinear features (e.g. n_shanks and foot_shank_mm)
-    mu = mean(Z(cc,:),1); % [1 x nf] the centering pca used
+    [W,~,latent] = pca(Zw(cc,:)); %W [nf x components]. More outputs would make pca warn about collinear features (e.g. n_shanks and foot_shank_mm)
+    mu = mean(Zw(cc,:),1); % [1 x nf] the centering pca used
 
     %parallel analysis: eigenvalues of the same data with each feature shuffled on its own
-    Zc = Z(cc,:);
+    Zc = Zw(cc,:);
     pa_ev = zeros(n_pa,nf);
     for i = 1:n_pa
         Zs = Zc;
@@ -381,7 +440,7 @@ for r = 1:nrun
     %scores for every event, from the features it has
     S = zeros(nev,npc); % [events x npc]
     for ev = 1:nev
-        S(ev,:) = proj(Z(ev,:),W(:,1:npc),mu);
+        S(ev,:) = proj(Zw(ev,:),W(:,1:npc),mu);
     end
 
     %name each component by its 3 biggest loadings
@@ -496,7 +555,8 @@ for r = 1:nrun
     fits(r).sc = sc;
     fits(r).n_scale_fallback = sum(fb);
     fits(r).n_inf = n_inf;
-    fits(r).Z = Z;
+    fits(r).Z = Z; %unweighted
+    fits(r).feat_wt = feat_wt;
     fits(r).n_cc = ncc;
     fits(r).W = W;
     fits(r).latent = latent;
@@ -530,7 +590,7 @@ for i = 1:numel(wids)
 end
 elapsed_time = toc;
 fprintf('execution time: %.2f seconds\n', elapsed_time);
-clear Xt Z Zc Zs S W gm post hard P g
+clear Xt Z Zw Zc Zs S W gm post hard P g
 
 
 %% Data Analysis: Stability reports (real events)
@@ -592,7 +652,7 @@ if thr_check == 1
     R2 = fits(2);
 
     %the second threshold's events through the real run's scaling, PCA and mixture
-    Zx = (R2.Xt - R1.med)./R1.sc;
+    Zx = (R2.Xt - R1.med)./R1.sc.*R1.feat_wt; %weighted too, the PCA was fit on weighted features
     Sx = zeros(size(Zx,1),R1.npc);
     for ev = 1:size(Zx,1)
         Sx(ev,:) = proj(Zx(ev,:),R1.W(:,1:R1.npc),R1.mu);
@@ -738,14 +798,15 @@ classTable.pc_score = R1.S; % [events x npc]
 %QC of the runs that have their own events
 iq = find(runtype ~= "null");
 qcReport = table(runtype(iq)',zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1), ...
-    zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1), ...
-    'VariableNames',{'run','n_in_table','n_no_crossing','n_used','n_below_min_shanks','n_complete','n_iei_first','n_scale_fallback','n_inf_to_nan','n_noconv'});
+    zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1),zeros(numel(iq),1), ...
+    'VariableNames',{'run','n_in_table','n_no_crossing','n_used','n_below_min_shanks','n_near_simul','n_complete','n_iei_first','n_scale_fallback','n_inf_to_nan','n_noconv'});
 for i = 1:numel(iq)
     D = dset(rundset(iq(i)));
     qcReport.n_in_table(i) = D.n_table;
     qcReport.n_no_crossing(i) = D.n_nocross;
     qcReport.n_used(i) = height(D.tab);
     qcReport.n_below_min_shanks(i) = sum(D.shape_ok == false);
+    qcReport.n_near_simul(i) = sum(D.near_simul);
     qcReport.n_complete(i) = fits(iq(i)).n_cc;
     qcReport.n_iei_first(i) = D.n_iei_censored;
     qcReport.n_scale_fallback(i) = fits(iq(i)).n_scale_fallback;
@@ -913,7 +974,12 @@ if savecls == 1
     settings_cls.clust_feats = clust_feats;
     settings_cls.feats_used = feats;
     settings_cls.dropped_feats = dropped_feats;
-    fname = sprintf([animal '-EventClasses-probe' num2str(dset(1).settings.probes(prb))]);
+    settings_cls.band_measure = band_measure; %1 = bandpow, 2 = bandshare
+    settings_cls.spec_weight = spec_weight;
+    settings_cls.spec_feats = spec_feats;
+    settings_cls.feat_wt = feat_wt; %same order as feats_used
+    settings_cls.curv_min_range_ms = curv_min_range_ms; %from the Features run
+    fname = sprintf([animal '-EventClasses-probe' num2str(dset(1).settings.probes(prb)) '-' band_name '-specweight' num2str(spec_weight)]); %each band measure and on / off run gets its own files
     save([out_dir '\' fname],'classTable','recReport','testReport','clusterProfile','clusterProfile_z','labelOverlap', ...
         'flagProfile','kReport','stabReport','loroReport','nullReport','nullSummary','thrReport','thr_ari','thr_jac','qcReport','fits','settings_cls');
     writetable(classTable,[out_dir '\' fname '.csv']); %posterior and pc_score split into one column each
@@ -924,7 +990,9 @@ end
 %% Post-run report
 disp('---------- Event classification report ----------')
 disp(['ONE ANIMAL (' animal ', probe ' num2str(dset(1).settings.probes(prb)) '): every cluster or rate difference below is a within-animal observation, not evidence about the population.'])
-disp('QC (n_iei_first = first event of a recording, its IEI left out; n_scale_fallback = features with IQR 0 scaled by SD):')
+disp(['Band power measure clustered: ' band_name])
+disp(['spec_weight = ' num2str(spec_weight) ' (1 = spectral features turned down, each x ' num2str(1/sqrt(sum(isspec)),'%.2f') ' after scaling; 0 = off), ' num2str(sum(isspec)) ' spectral features used'])
+disp(['QC (n_near_simul = events with enough shanks but an onset range under ' num2str(curv_min_range_ms) ' ms, shape features 0; n_iei_first = first event of a recording, its IEI left out; n_scale_fallback = features with IQR 0 scaled by SD):'])
 disp(qcReport)
 if isempty(dropped_feats) == false
     disp(['Features dropped (all NaN): ' strjoin(dropped_feats,', ')])
