@@ -19,7 +19,7 @@
 %        clusters vs the derived labels (linear / diverging / converging)
 %     5. stability: bootstrap within each recording + leave-one-recording-out,
 %        events below post_min posterior = ambiguous
-%     6. null: shank onsets shuffled within each event, shape features
+%     6. null: lags of the passing shanks shuffled within each event, shape features
 %        recomputed (0 if their range is under curv_min_range_ms, as in
 %        Features), the whole pipeline run again (n_null times)
 %     7. counts / rates / proportions per recording, a Poisson test of whether
@@ -35,14 +35,15 @@
 %     <save_directory>\OscillationEvents\<animal>\
 %   feat_file (string) - <animal>-EventFeatures.mat from OscillationEvents_Features. Loaded:
 %     eventFeatures (cell, 1 x probes) - table per probe, one row per prbEvent,
-%       columns used: file, onset_ms, n_shanks, shank_onset_ms ([events x shanks]
-%       ms, half-peak onsets, NaN = shank without one), shank_onset_range_ms, prop_label, earliest_interior,
+%       columns used: file, onset_ms, shank_lag_ms and shank_xc_r
+%       ([events x shanks] ms and r, NaN = shank not taking part), n_xc_shanks,
+%       shank_lag_range_ms (ms), prop_label, earliest_interior,
 %       n_init_shanks, probe_state, simultaneous, probe_lag_ms, stim_during, and
 %       every name in clust_feats
 %     fileReport (table, files rows) - .rec_s (s) and .condition, row = file index
 %     settings (struct) - .detect.edge_s (s), .detect.lo_mad, .z_thr,
-%       .shank_pitch (mm), .probes, .curv_min_range_ms (ms)
-%     Files made before on50 / bandpow / curv_min_range_ms existed won't load,
+%       .shank_pitch (mm), .probes, .curv_min_range_ms (ms), .xc_min_r
+%     Files made before the shank cross-correlation (shank_lag_ms) won't load,
 %     run OscillationEvents_Features again
 %   thr_check (0/1), thr2_file (string) - a second EventFeatures .mat made with a
 %     different detection threshold (same contents as feat_file)
@@ -62,7 +63,7 @@
 %   dset (struct, 1 x 1 or 2: real, threshold check) - .tab (event table, events
 %     with a crossing), .rec (file index per event), .X ([events x features] raw
 %     clustering features, NaN = missing), .shape_ok (min_shanks shanks or more
-%     with an onset in shank_onset_ms), .near_simul, .dur_min (files x 1, min)
+%     with r >= xc_min_r), .near_simul, .dur_min (files x 1, min)
 %   fits (struct, 1 x runs: real, [thr2], nulls) - per run: .type, .Xt
 %     (transformed), .med, .sc (scaling), .Z (scaled, not weighted), .feat_wt
 %     ([1 x features] weights), .W (PCA coefficients, of Z.*feat_wt),
@@ -108,7 +109,7 @@
 %     permutation test is the check instead.
 %   - Rate intervals: each bootstrap draws a Poisson(n events) number of events
 %     from the recording, so the count noise is in the interval too.
-%   - shank_onset_ms column = ProbeMaps column = shank position (as in Features:
+%   - shank_lag_ms column = ProbeMaps column = shank position (as in Features:
 %     x = (shank - 1) * shank_pitch).
 
 
@@ -154,6 +155,7 @@ plotfigs = 1;
 %features that are all NaN (e.g. mua_z_med when Features ran with MUA = 0) get dropped automatically
 %keep last_shank out: it's a shank number (a position), not a size. It stays in the event table
 %source_depth_mm is out too (depth_centroid_mm covers depth, using every channel), it also stays in the event table
+%shank_xc_r_med isn't in shape_feats: it uses all participating shanks, so it stays when too few pass xc_min_r (and the null doesn't touch it)
 %rise_med_ms and decay_med_ms are kept next to t_centroid and t_crest for comparison
 clust_feats = { ...
     'dur_ms'          'log'
@@ -182,6 +184,7 @@ clust_feats = { ...
     'curvature'       'asinh'
     'velocity_mm_ms'  'asinh'
     'velocity_r2'     'none'
+    'shank_xc_r_med'  'none'
     };
 shape_feats = {'curvature','velocity_mm_ms','velocity_r2'}; %only kept for events with min_shanks or more (the ones the null shuffles)
 min_shanks = 3; %same as min_shanks_label in OscillationEvents_Features
@@ -212,7 +215,7 @@ stab_frac = 0.8; %a K is accepted only if every cluster comes back in at least t
 post_min = 0.8; %posterior below this = ambiguous
 
 %null
-n_null = 20; %shuffles of the shank onsets, each runs the whole pipeline
+n_null = 20; %shuffles of the shank lags, each runs the whole pipeline
 n_boot_null = 50; %bootstraps inside each null run
 
 %counts per recording
@@ -258,9 +261,8 @@ for d = 1:numel(files_in)
     dset(d).fileReport = L.fileReport;
     dset(d).settings = L.settings;
     dset(d).dur_min = (L.fileReport.rec_s - 2*L.settings.detect.edge_s)/60; %min, oshkosh skips edge_s at both ends
-    %dset(d).shape_ok = tab.n_shanks >= min_shanks;  <- replaced: n_shanks also counts shanks without a half-peak onset, which the shape features can't use
-    dset(d).shape_ok = sum(isnan(tab.shank_onset_ms) == false,2) >= min_shanks; %enough shanks for the shape features
-    dset(d).near_simul = dset(d).shape_ok & tab.shank_onset_range_ms < L.settings.curv_min_range_ms; %shape features set to 0 by OscillationEvents_Features
+    dset(d).shape_ok = tab.n_xc_shanks >= min_shanks; %enough shanks that correlate with the reference (r >= xc_min_r) for the shape features
+    dset(d).near_simul = dset(d).shape_ok & tab.shank_lag_range_ms < L.settings.curv_min_range_ms; %shape features set to 0 by OscillationEvents_Features
 
     %raw clustering features, one row per event
     X = zeros(height(tab),size(clust_feats,1)); % [events x features]
@@ -306,7 +308,7 @@ end
 clear X rec
 
 
-%% Data PreProcessing: Null propagation features (shank onsets shuffled within each event)
+%% Data PreProcessing: Null propagation features (shank lags shuffled within each event)
 %only the shape features change; amplitude, duration, spectral and the rest stay as they are
 rng(rng_seed)
 nrun = 1 + thr_check + n_null;
@@ -318,22 +320,23 @@ if thr_check == 1
     runX{2} = dset(2).X;
 end
 
-so = dset(1).tab.shank_onset_ms; % [events x shanks] ms, NaN = shank not taking part
+so = dset(1).tab.shank_lag_ms; % [events x shanks] ms after the reference shank, NaN = shank not taking part
+so(dset(1).tab.shank_xc_r < dset(1).settings.xc_min_r) = NaN; %only the shanks the real shape features used
 shank_pitch = dset(1).settings.shank_pitch; %mm
 curv_min_range_ms = dset(1).settings.curv_min_range_ms; %ms, the cutoff the Features run used, so real and null get the same rule
 iC = find(strcmp(feats,'curvature'));
 iV = find(strcmp(feats,'velocity_mm_ms'));
 iR = find(strcmp(feats,'velocity_r2'));
-warning('off','MATLAB:polyfit:RepeatedPointsOrRescale') %shuffled onsets can tie, same as in the real data
+warning('off','MATLAB:polyfit:RepeatedPointsOrRescale') %shuffled lags can tie, same as in the real data
 for nn = 1:n_null
     Xn = dset(1).X;
     for ev = find(dset(1).shape_ok)'
         shks = find(isnan(so(ev,:)) == false);
         T = so(ev,shks)';
-        T = T(randperm(numel(T))); %the shuffle: same onsets, random shanks
+        T = T(randperm(numel(T))); %the shuffle: same lags, random shanks
         X = (shks(:)-1)*shank_pitch; %shank position, mm
 
-        %near-simultaneous onsets: all 0, like the real ones (shuffling doesn't change the range, so it's the same events)
+        %near-simultaneous lags: all 0, like the real ones (shuffling doesn't change the range, so it's the same events)
         if max(T) - min(T) < curv_min_range_ms
             Xn(ev,[iV iR iC]) = 0;
             continue
@@ -401,7 +404,7 @@ for r = 1:nrun
         end
     end
     n_inf = sum(isinf(Xt(:)));
-    Xt(isinf(Xt)) = NaN; %e.g. a velocity fit through tied onsets
+    Xt(isinf(Xt)) = NaN; %e.g. a velocity fit through tied lags
 
     %robust scale from all pooled events (median and IQR), never per recording
     med = median(Xt,1,'omitnan');
@@ -614,7 +617,7 @@ loroReport = table(R1.loro_rec,dset(1).fileReport.condition(R1.loro_rec),R1.loro
     'VariableNames',{'file','condition','heldout_agree','heldout_ari','cluster_jaccard'});
 
 
-%% Data Analysis: Null comparison (shuffled shank onsets)
+%% Data Analysis: Null comparison (shuffled shank lags)
 %how clear is each run's clustering? the same numbers for the real run and every null
 inull = find(runtype == "null");
 irun = [1 inull];
@@ -943,7 +946,7 @@ if plotfigs == 1
     title(['Cluster mix across recordings (G test p = ' num2str(testReport.p_poisson,'%.3g') ', permutation p = ' num2str(testReport.p_perm,'%.3g') ')'])
     sgtitle([animal ' ' prbname ' events per recording (one animal)'])
 
-    %null: how clear the clustering is with shuffled shank onsets, real value as the line
+    %null: how clear the clustering is with shuffled shank lags, real value as the line
     if n_null > 0
         figure()
         nn = nullReport(2:end,:);
@@ -954,7 +957,7 @@ if plotfigs == 1
             xline(nullReport.(nmeas{i})(1),'r','LineWidth',2)
             xlabel(strrep(nmeas{i},'_','\_'))
         end
-        sgtitle([animal ' ' prbname ' null (shank onsets shuffled), red = real'])
+        sgtitle([animal ' ' prbname ' null (shank lags shuffled), red = real'])
         clear nn
     end
 end
@@ -992,7 +995,7 @@ disp('---------- Event classification report ----------')
 disp(['ONE ANIMAL (' animal ', probe ' num2str(dset(1).settings.probes(prb)) '): every cluster or rate difference below is a within-animal observation, not evidence about the population.'])
 disp(['Band power measure clustered: ' band_name])
 disp(['spec_weight = ' num2str(spec_weight) ' (1 = spectral features turned down, each x ' num2str(1/sqrt(sum(isspec)),'%.2f') ' after scaling; 0 = off), ' num2str(sum(isspec)) ' spectral features used'])
-disp(['QC (n_near_simul = events with enough shanks but an onset range under ' num2str(curv_min_range_ms) ' ms, shape features 0; n_iei_first = first event of a recording, its IEI left out; n_scale_fallback = features with IQR 0 scaled by SD):'])
+disp(['QC (n_near_simul = events with enough passing shanks but a lag range under ' num2str(curv_min_range_ms) ' ms, shape features 0; n_iei_first = first event of a recording, its IEI left out; n_scale_fallback = features with IQR 0 scaled by SD):'])
 disp(qcReport)
 if isempty(dropped_feats) == false
     disp(['Features dropped (all NaN): ' strjoin(dropped_feats,', ')])
@@ -1019,7 +1022,7 @@ disp('Derived propagation labels per cluster:')
 disp(labelOverlap)
 disp(flagProfile)
 if n_null > 0
-    disp('Null (shank onsets shuffled): if the nulls are as clear as the real run (p_null large) and ari_vs_real is high, the clusters come from amplitude / duration / spectra, not propagation')
+    disp('Null (shank lags shuffled): if the nulls are as clear as the real run (p_null large) and ari_vs_real is high, the clusters come from amplitude / duration / spectra, not propagation')
     disp(nullSummary)
     disp(['median ARI null vs real = ' num2str(median(nullReport.ari_vs_real(2:end)),'%.2f')])
 end
