@@ -1,4 +1,4 @@
-function [oscillations, snippets, probeSnippets] = oshkosh_detect_funct(animal, data_directory, probes, fq_range, save_directory, reorder, ProbeInfo)
+function [oscillations, snippets, probeSnippets, rec_data] = oshkosh_detect_funct(animal, data_directory, probes, fq_range, save_directory, reorder, ProbeInfo, detect)
 % oshkosh_detect_funct.m
 %
 % Description: Detects oscillatory bouts of spontaneous LFP activity, per
@@ -8,7 +8,8 @@ function [oscillations, snippets, probeSnippets] = oshkosh_detect_funct(animal, 
 %   microvolts, bandpasses each channel into a single band (bounds set by
 %   fq_range), computes a moving-RMS envelope, and detects
 %   threshold-crossing events (RMS > median + 3*MAD, peak > median +
-%   4*MAD) per channel
+%   4*MAD by default; these and the other detection constants below can be
+%   changed with the optional detect input) per channel
 %   using median-absolute-deviation statistics. Thresholds are each
 %   channel's own, so results for one probe don't depend on which other
 %   probes are analyzed alongside it. Adjacent events closer
@@ -83,6 +84,23 @@ function [oscillations, snippets, probeSnippets] = oshkosh_detect_funct(animal, 
 %       .Ch_Remove (cell array, 1 x probenum) - per-probe raw channel IDs
 %         to exclude (bad/noisy channels), same indexing as ProbeIds.
 %       .TTLch (int) - raw-data row index of the stimulus TTL channel.
+%   detect (struct, optional) - event detection settings. Omitted, empty, or
+%     missing a field = that setting's default (the values this function always
+%     used before, so 7-input calls behave exactly as they did). Fields:
+%       .rms_win_ms (double, ms, default 200) - moving-RMS window of the envelope
+%       .lo_mad (double, default 3) - event edges: RMS above median + lo_mad x
+%         robust SD (MAD/0.6745) of that channel's RMS
+%       .pk_mad (double, default 4) - an event's RMS peak has to reach median +
+%         pk_mad x robust SD
+%       .ch_merge_ms (double, ms, default 500) - same-channel events closer than
+%         this get merged
+%       .min_dur_ms (double, ms, default 500) - shorter chEvents are dropped
+%       .edge_s (double, s, default 10) - events this close to the recording
+%         start/end are dropped
+%       .prb_merge_ms (double, ms, default 500) - a prbEvent = the probe's
+%         chEvents merged across gaps shorter than this
+%       .ext_ms (double, ms, default 1000) - pad added on each side for the
+%         ext timestamps and snippets
 %   data (OpenEphys recording, loaded via Session/continuous .samples) -
 %     raw multi-channel voltage traces at native sampling rate (int16),
 %     downsampled to 1kHz and converted to microvolts (x0.1950).
@@ -96,6 +114,8 @@ function [oscillations, snippets, probeSnippets] = oshkosh_detect_funct(animal, 
 %       .exclude_channels (int vector) - copy of baddies (raw channel IDs
 %         excluded, from ProbeInfo.Ch_Remove for the selected probes)
 %       .files (cell array of strings) - copy of data_directory
+%       .detect (struct) - the detection settings actually used (the detect
+%         input with every missing field filled with its default)
 %       .probes (int vector) - copy of the probes input. NOTE: added
 %         beyond what was strictly asked for the chEvent->prbEvent split -
 %         without it there's no way to map prbEvent_*{p} back to which
@@ -205,6 +225,19 @@ function [oscillations, snippets, probeSnippets] = oshkosh_detect_funct(animal, 
 %         analyzed channel (not just that probe's own channels), sliced
 %         over that prbEvent's extended window. window_length varies per
 %         event.
+%   rec_data (struct, optional - only built when asked for as the 4th
+%     output, so other callers hold no extra memory) - the raw data this
+%     function already read, handed over so a caller doesn't have to read
+%     each recording's 30 kHz file a second time. Fields (cell, Nfiles x 1):
+%       .lfp1k{file} (int16, [numel(chanals) x ms]) - the 1kHz samples of the
+%         analyzed channels, rows in oscillations.chanals order, after the
+%         same reorder, BEFORE the x0.1950 uV conversion (int16 keeps it 4x
+%         smaller; multiply by 0.1950 for uV). ~0.46 GB per 30 min of 128 ch
+%       .ttl30{file} (int16, [1 x 30kHz samples]) - the stimulus TTL row
+%         (ProbeInfo.TTLch, reordered like the data) at the full 30kHz
+%       .len30{file} (double, [1 x recording pieces]) - 30kHz length of each
+%         recording piece. Each piece is downsampled on its own, so these are
+%         needed to turn a 30kHz sample into a 1kHz one
 %
 % Dependencies: Requires the OpenEphys MATLAB tools (Session class) and
 %   Signal Processing Toolbox (bandpass, movmean). Requires
@@ -222,6 +255,19 @@ if nargin < 6 || isempty(reorder)
     reorder = 0;
 end
 
+%detection settings: anything not given gets the value this function always used
+if nargin < 8 || isempty(detect)
+    detect = struct();
+end
+detect_defaults = struct('rms_win_ms',200,'lo_mad',3,'pk_mad',4,'ch_merge_ms',500, ...
+    'min_dur_ms',500,'edge_s',10,'prb_merge_ms',500,'ext_ms',1000);
+dnames = fieldnames(detect_defaults);
+for i = 1:numel(dnames)
+    if isfield(detect,dnames{i}) == false
+        detect.(dnames{i}) = detect_defaults.(dnames{i});
+    end
+end
+
 %% setup things (nothing to change here)
 %make the list of channels to use: whole probes, minus excluded channels
 chan_probe_raw = [];
@@ -236,9 +282,24 @@ chan_probe = chan_probe_raw(keep_mask); %same length/order as chanals - which en
 
 stimCh = ProbeInfo.TTLch;
 
+%raw data handed back to the caller (only if it asked for the 4th output)
+keep_raw = nargout >= 4;
+rec_data = struct();
+if keep_raw == true
+    rec_data.lfp1k = cell(size(data_directory,1),1);
+    rec_data.ttl30 = cell(size(data_directory,1),1);
+    rec_data.len30 = cell(size(data_directory,1),1);
+    if reorder == 1
+        ttlrow = newchannelidx(stimCh); %raw-data row of the TTL, same remap as data(newchannelidx,:) below
+    else
+        ttlrow = stimCh;
+    end
+end
+
 oscillations.chanals = chanals;
 oscillations.exclude_channels = baddies;
 oscillations.probes = probes;
+oscillations.detect = detect; %the detection settings used
 oscillations.chan_probe = chan_probe;
 oscillations.files = data_directory;
 oscillations.stim_times = cell(size(data_directory,1),1);
@@ -302,16 +363,43 @@ data = [];
 
 % Read in data
 
-for i = 1:size(session.recordNodes{1,1}. recordings,2)
+nrec = size(session.recordNodes{1,1}. recordings,2);
+datums_all = cell(1,nrec);
+raw1k_all = cell(1,nrec); %int16 1kHz pieces, kept only for rec_data
+ttl30_all = cell(1,nrec);
+len30 = zeros(1,nrec);
+for i = 1:nrec
     datums = session.recordNodes{1,1}. recordings{1,i}.continuous('Acquisition_Board-100.acquisition_board').samples;
     %datums = session.recordNodes{1,1}. recordings{1,i}.continuous('Acquisition_Board-100.Rhythm Data').samples;
-    datums = downsample(datums',30)'; fs = 1000; %to 1kH, each timepoint is 1 ms
+    if keep_raw == true
+        ttl30_all{i} = datums(ttlrow,:); %30kHz TTL, before it gets downsampled
+        len30(i) = size(datums,2);
+    end
+    %datums = downsample(datums',30)'; fs = 1000;  <- replaced: transposed the whole 30kHz piece (and back) just to keep every 30th sample
+    datums = datums(:,1:30:end); fs = 1000; %to 1kH, each timepoint is 1 ms. Same samples downsample keeps (1, 31, 61, ...)
+    if keep_raw == true
+        raw1k_all{i} = datums; %still int16
+    end
     datums = double(datums).*0.1950; %converts int16 to uV
     datums_all{i} =datums;
 
 
 end
 data = horzcat(datums_all{:});
+clear datums_all
+
+%hand the 1kHz analyzed channels (int16, same rows and reorder as data(chanals,:) below), the 30kHz TTL and piece lengths back
+if keep_raw == true
+    raw1k = horzcat(raw1k_all{:});
+    clear raw1k_all
+    if reorder == 1
+        raw1k = raw1k(newchannelidx,:);
+    end
+    rec_data.lfp1k{file} = raw1k(chanals,:); % [analyzed channels x ms] int16
+    rec_data.ttl30{file} = horzcat(ttl30_all{:}); % [1 x 30kHz samples] int16
+    rec_data.len30{file} = len30;
+    clear raw1k ttl30_all
+end
 
 
 
@@ -381,7 +469,7 @@ for i = 1:length(chanals)
     %data_rms_8t15(i,:) = sqrt(movmean(data_filt_8t15(i,:).^2,200));
     %data_rms_15t30(i,:) = sqrt(movmean(data_filt_15t30(i,:).^2,200));
     %data_rms_30t80(i,:) = sqrt(movmean(data_filt_30t80(i,:).^2,200));
-    data_filt_rms(i,:) = sqrt(movmean(data_filt(i,:).^2,200));
+    data_filt_rms(i,:) = sqrt(movmean(data_filt(i,:).^2,detect.rms_win_ms/1000*fs)); %was a fixed 200 (ms), now detect.rms_win_ms
 end
 % %% for visualizing the activity of each channel
 % figure()
@@ -434,7 +522,7 @@ oscillations.chBaseline_MAD{file} = data_MAD;
 for ch = 1:length(chanals)
 
     input_data = data_filt_rms(ch,:);
-    thresholded = input_data > (data_med(ch)+(data_MAD(ch)*3)); %this is effectively the lower threshold, later is a step that requires a peak above 4 MAD
+    thresholded = input_data > (data_med(ch)+(data_MAD(ch)*detect.lo_mad)); %this is effectively the lower threshold (was a fixed 3), later is a step that requires a peak above detect.pk_mad MAD
 
 %%
 
@@ -463,7 +551,7 @@ for ch = 1:length(chanals)
 
     firstPass = [start',stop'];
 % Merge oscillations if inter-oscillation period is too short
-    minInterOscSamples = 500 / 1000 * fs; %the first number is your chosen minimum number of ms between events
+    minInterOscSamples = detect.ch_merge_ms / 1000 * fs; %minimum number of ms between events (was a fixed 500)
             secondPass = [];
             oscillation = firstPass(1,:);
             for i = 2 : size(firstPass, 1)
@@ -487,7 +575,7 @@ for ch = 1:length(chanals)
                 maxValue_rel = max(input_data([secondPass(i, 1) : secondPass(i, 2)]));
                 %maxValue_abs = max(convolvedSignal([secondPass(i, 1) : secondPass(i, 2)]));
                 %if maxValue_rel > data_med+(data_MAD*4) %rel_thresholds(2) || maxValue_abs > abs_thresholds(2) %OLD: compared against EVERY channel's threshold (all probes), so a noisy channel anywhere raised the bar for all channels
-                if maxValue_rel > data_med(ch)+(data_MAD(ch)*4) %peak must beat THIS channel's own median + 4 MAD
+                if maxValue_rel > data_med(ch)+(data_MAD(ch)*detect.pk_mad) %peak must beat THIS channel's own median + detect.pk_mad MAD (was a fixed 4)
                     thirdPass = [thirdPass ; secondPass(i, :)];
                     peakNormalizedPower = [peakNormalizedPower ; maxValue_rel];
                     %peakAbsPower = [peakAbsPower ; maxValue_abs];
@@ -508,24 +596,24 @@ for ch = 1:length(chanals)
                 oscillations_ch = [(thirdPass(:,1)) (peakPosition) ...
                     (thirdPass(:,2)) peakNormalizedPower];
                 duration = oscillations_ch(:,3) - oscillations_ch(:,1);
-                oscillations_ch(duration < 500) = NaN;%durations(2), :) = NaN;
+                oscillations_ch(duration < detect.min_dur_ms/1000*fs) = NaN; %was a fixed 500 (ms)
                 oscillations_ch = oscillations_ch((all((~ isnan(oscillations_ch)), 2)), :);
 
-                %remove bouts too close to the edge
-                oscillations_ch((oscillations_ch(:,1)<(10*fs)),:) = [];
-                oscillations_ch((oscillations_ch(:,3)>length(input_data)-(10*fs)),:) = [];
+                %remove bouts too close to the edge (was a fixed 10 s)
+                oscillations_ch((oscillations_ch(:,1)<(detect.edge_s*fs)),:) = [];
+                oscillations_ch((oscillations_ch(:,3)>length(input_data)-(detect.edge_s*fs)),:) = [];
 
-                %extend bouts for future needs
+                %extend bouts for future needs (was a fixed 1 s)
 
-                ext_osc(:,1) = oscillations_ch(:,1)-(1*fs);
-                ext_osc(:,2) = oscillations_ch(:,3)+(1*fs);
+                ext_osc(:,1) = oscillations_ch(:,1)-(detect.ext_ms/1000*fs);
+                ext_osc(:,2) = oscillations_ch(:,3)+(detect.ext_ms/1000*fs);
 
                 %create timestamps for oscillation negative periods
 
                 neg_osc = [ext_osc(1:end-1,2)' ; ext_osc(2:end,1)']';
 
-                neg_osc((neg_osc(:,1)<(10*fs)),:) = []; %remove ones at start
-                neg_osc((neg_osc(:,2)>length(input_data)-(10*fs)),:) = []; %remove ones at end
+                neg_osc((neg_osc(:,1)<(detect.edge_s*fs)),:) = []; %remove ones at start
+                neg_osc((neg_osc(:,2)>length(input_data)-(detect.edge_s*fs)),:) = []; %remove ones at end
 
                 %all-channel filtered-signal snippet for each event, over its extended window
                 for snip_i = 1:size(ext_osc,1)
@@ -575,7 +663,7 @@ for ch = 1:length(chanals)
 end
 
 %% find probe events (prbEvent): union of this probe's channels' chEvent windows, merging gaps under 300ms
-prb_gap_samples = 500/1000*fs; %300ms silence gap between probe events (see header NOTE on this constant)
+prb_gap_samples = detect.prb_merge_ms/1000*fs; %silence gap between probe events (was a fixed 500 ms, see header NOTE on this constant)
 
 for p = 1:length(probes)
     probe_chans_idx = find(chan_probe == p);
@@ -601,7 +689,7 @@ for p = 1:length(probes)
         end
         prbFirstPass = [prbFirstPass; merged];
 
-        prb_ext = [prbFirstPass(:,1)-(1*fs), prbFirstPass(:,2)+(1*fs)];
+        prb_ext = [prbFirstPass(:,1)-(detect.ext_ms/1000*fs), prbFirstPass(:,2)+(detect.ext_ms/1000*fs)]; %was a fixed 1 s
 
         for m = 1:size(prbFirstPass,1)
             window_filt = data_filt(probe_chans_idx, prbFirstPass(m,1):prbFirstPass(m,2));
