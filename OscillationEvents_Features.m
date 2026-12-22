@@ -42,7 +42,8 @@
 %       15 earliest shank interior, 16 initiating shanks, 17 last active shank
 %       (from the z_thr offsets)
 %     initiation: 18 laminar source depth (mm, from on50)
-%     cross-probe: 19 overlap with the other probe's events, 20 V1 - S1 lag,
+%     cross-probe: 19 overlap with the other probe's events, 20 V1 - S1 lag
+%       (from the z_thr onsets, and again from the half-peak onsets),
 %       V1 only / S1 only / both, simultaneous
 %     MUA: 21 spike-rate z during the event (per channel then median, and
 %       summed over the taking-part channels)
@@ -140,7 +141,8 @@
 %   quietPsd (double, channels x freqs x files), quietPow (double, channels x
 %     pow_bands x files) - each channel's quiet level, uV^2/Hz: median over the
 %     welch_ms bins outside every probe's extended events, outside stims +
-%     stim_reach and detect.edge_s from the ends. Rows like oscillations.chanals,
+%     stim_reach and detect.edge_s from the ends. quietPsd is that median / ln 2
+%     (see NOTE), quietPow isn't corrected. Rows like oscillations.chanals,
 %     NaN if a recording has no quiet bin
 %   eventFeatures (cell, 1 x probes) - table, one row per prbEvent:
 %     file, condition, event (oshkosh per-file index), osh_start, osh_stop (ms),
@@ -157,7 +159,9 @@
 %     bandshare_15_25, bandshare_25_45 (band / total spec_range power, 0-1), shank_onset_ms ([events x shanks]
 %     ms, earliest on50 of the shank, NaN = shank without one), shank_onset_range_ms
 %     (latest - earliest, NaN under 2 shanks), curvature, velocity_mm_ms, velocity_r2, earliest_interior, n_init_shanks,
-%     last_shank, source_depth_mm, other_overlap, probe_lag_ms (V1 - S1),
+%     last_shank, source_depth_mm, other_overlap, probe_lag_ms (V1 - S1
+%     onset_ms), probe_lag50_ms (the same event pairs, V1 - S1 earliest on50 of
+%     each event, NaN if either has none),
 %     probe_state ("both" / "V1 only" / "S1 only" / "n/a"), simultaneous,
 %     mua_z_med, mua_z_sum, stim_during, prop_label ("linear" / "diverging" /
 %     "converging" / "other" / "too few shanks" / "no crossing").
@@ -220,9 +224,13 @@
 %     (RMS) event edges, so onset_ms/offset_ms differ from osh_start/osh_stop.
 %   - The stim split's pre/post peak_hz and hm_width_oct still use a 1/f fit to
 %     their own window, so don't compare them with the event table's.
-%   - The quiet level is a median over single 500 ms bins and an event's spectrum
-%     a mean over its windows. Medians of spectra sit a bit under the mean, so an
-%     event that's just like quiet scores slightly above 0 in bandpow, not exactly 0.
+%   - The quiet level is a median over single welch_ms bins and an event's spectrum
+%     a mean over its windows. At one frequency, a one-window spectrum of noise is
+%     exponentially distributed, so its median sits ln 2 (~0.69x) under its mean:
+%     quietPsd is divided by ln 2 to correct that (used for psdRel, peak_hz,
+%     hm_width_oct). quietPow averages over a band's freqs first, which makes the
+%     bias smaller and different per band, so it's left as is: an event that's just
+%     like quiet scores slightly above 0 in bandpow, not exactly 0.
 %   - n_shanks counts every participating shank (z_thr crossings), but the
 %     propagation features and prop_label only use shanks with an on50, so an
 %     event can have n_shanks = 3 and still be "too few shanks".
@@ -461,7 +469,7 @@ n_mad0 = zeros(1,nprb); %event x channel MUA z's dropped because the baseline MA
 mua_cached = false(nfiles,1); %spike times loaded from the cache instead of filtered
 
 %quiet periods of each recording, what the event spectra get compared with
-quietPsd = nan(nch_all,numel(psd_f),nfiles); % [channels x freqs x files] uV^2/Hz, median over the quiet bins
+quietPsd = nan(nch_all,numel(psd_f),nfiles); % [channels x freqs x files] uV^2/Hz, median over the quiet bins / ln 2
 quietPow = nan(nch_all,nband,nfiles); % [channels x bands x files] uV^2/Hz, mean over the band's freqs, median over the quiet bins
 n_quiet_bins = zeros(nfiles,1);
 quiet_time_s = zeros(nfiles,1); %how long the event vs quiet measure takes, printed for each recording
@@ -590,7 +598,8 @@ for file = 1:nfiles
         for ch = 1:nch_all
             seg = reshape(lfp(ch,1:nbq*welch_ms),welch_ms,nbq); % [ms in bin x bins]
             pq = pwelch(seg(:,quietbin),hann(welch_ms),floor(welch_ms/2),fs,fs); % [freqs x quiet bins] uV^2/Hz, same settings as the events
-            quietPsd(ch,:,file) = median(pq,2)';
+            %quietPsd(ch,:,file) = median(pq,2)';  <- replaced: at a single frequency the median of one-window spectra sits ln 2 (~0.69x) under the mean
+            quietPsd(ch,:,file) = median(pq,2)'/log(2); %log is the natural log, so this puts it at the mean level
             for b = 1:nband
                 quietPow(ch,b,file) = median(mean(pq(inband(:,b),:),1));
             end
@@ -1034,6 +1043,7 @@ for prb = 1:nprb
     E.source_depth_mm = nan(nev,1);
     E.other_overlap = nan(nev,1); %filled in the cross-probe section
     E.probe_lag_ms = nan(nev,1);
+    E.probe_lag50_ms = nan(nev,1);
     E.probe_state = repmat("n/a",nev,1);
     E.simultaneous = nan(nev,1);
     E.mua_z_med = mua_z_med{prb};
@@ -1214,6 +1224,8 @@ if v1_prb <= nprb && s1_prb <= nprb && v1_prb ~= s1_prb
         end
         E = ef{prb};
         O = ef{oth};
+        Eon50 = min(chFeat{prb}.on50,[],2); % [events x 1] ms, earliest half-peak onset of each event (NaN if no channel has one)
+        Oon50 = min(chFeat{oth}.on50,[],2);
         for ev = find(isnan(E.onset_ms) == false)'
             %the other probe's events in the same recording, clipped to this event
             cand = find(O.file == E.file(ev) & isnan(O.onset_ms) == false);
@@ -1242,8 +1254,10 @@ if v1_prb <= nprb && s1_prb <= nprb && v1_prb ~= s1_prb
                 [~,ib] = max(ov);
                 if prb == v1_prb
                     E.probe_lag_ms(ev) = E.onset_ms(ev) - O.onset_ms(cand(ib));
+                    E.probe_lag50_ms(ev) = Eon50(ev) - Oon50(cand(ib)); %same pair, half-peak onsets
                 else
                     E.probe_lag_ms(ev) = O.onset_ms(cand(ib)) - E.onset_ms(ev);
+                    E.probe_lag50_ms(ev) = Oon50(cand(ib)) - Eon50(ev);
                 end
                 E.probe_state(ev) = "both";
                 E.simultaneous(ev) = double(abs(E.probe_lag_ms(ev)) <= 1);
