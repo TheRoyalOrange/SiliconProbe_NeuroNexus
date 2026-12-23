@@ -14,7 +14,7 @@ function [oscillations, snippets, probeSnippets, rec_data] = oshkosh_detect_func
 %   using median-absolute-deviation statistics. Thresholds are each
 %   channel's own, so results for one probe don't depend on which other
 %   probes are analyzed alongside it. Adjacent events closer
-%   than 500ms are merged; events shorter than 300ms or too close to the
+%   than 100ms are merged; events shorter than 500ms or too close to the
 %   recording edges are discarded. Flags whether each event overlaps a
 %   stimulus TTL pulse (if present). Adapted from Opatz lab / Buszaki lab
 %   oscillation-detection code (see getOscillations.m,
@@ -30,12 +30,10 @@ function [oscillations, snippets, probeSnippets, rec_data] = oshkosh_detect_func
 %   channel; a probe event (prbEvent) is the union of a probe's channels'
 %   chEvent windows - a time window where at least one channel on that
 %   probe has an ongoing chEvent, merging overlapping/close-together
-%   chEvent windows (gap < 300ms) across all of that probe's channels.
-%   NOTE: 300ms is the user-specified prbEvent merge gap; chEvent's own
-%   merge gap (for adjacent threshold-crossings on the SAME channel) is
-%   actually 500ms elsewhere in this function (300ms there is instead the
-%   minimum-duration cutoff for keeping a chEvent) - flagging this
-%   difference in case 500ms was actually intended for prbEvent too.
+%   chEvent windows (gap < 100ms) across all of that probe's channels.
+%   NOTE: both merge gaps were 500ms before 2026-12-23, so events saved before
+%   then don't match what this gives now (merged events are longer, and more short
+%   pieces reached min_dur_ms once merged).
 %   Returns three outputs, oscillations, snippets, and probeSnippets (see
 %   Outputs) - does not save any of them to disk itself; that's left to
 %   the caller.
@@ -87,19 +85,19 @@ function [oscillations, snippets, probeSnippets, rec_data] = oshkosh_detect_func
 %       .TTLch (int) - raw-data row index of the stimulus TTL channel.
 %   detect (struct, optional) - event detection settings. Omitted, empty, or
 %     missing a field = that setting's default (the values this function always
-%     used before, except .line_hz: there was no notch before, now it's on for
-%     every caller). Fields:
+%     used before, except both merge gaps (100 ms, was 500) and .line_hz: there
+%     was no notch before, now it's on for every caller). Fields:
 %       .rms_win_ms (double, ms, default 200) - moving-RMS window of the envelope
 %       .lo_mad (double, default 3) - event edges: RMS above median + lo_mad x
 %         robust SD (MAD/0.6745) of that channel's RMS
 %       .pk_mad (double, default 4) - an event's RMS peak has to reach median +
 %         pk_mad x robust SD
-%       .ch_merge_ms (double, ms, default 500) - same-channel events closer than
+%       .ch_merge_ms (double, ms, default 100) - same-channel events closer than
 %         this get merged
 %       .min_dur_ms (double, ms, default 500) - shorter chEvents are dropped
 %       .edge_s (double, s, default 10) - events this close to the recording
 %         start/end are dropped
-%       .prb_merge_ms (double, ms, default 500) - a prbEvent = the probe's
+%       .prb_merge_ms (double, ms, default 100) - a prbEvent = the probe's
 %         chEvents merged across gaps shorter than this
 %       .ext_ms (double, ms, default 1000) - pad added on each side for the
 %         ext timestamps and snippets
@@ -264,8 +262,8 @@ end
 if nargin < 8 || isempty(detect)
     detect = struct();
 end
-detect_defaults = struct('rms_win_ms',200,'lo_mad',3,'pk_mad',4,'ch_merge_ms',500, ...
-    'min_dur_ms',500,'edge_s',10,'prb_merge_ms',500,'ext_ms',1000,'line_hz',[48 52]);
+detect_defaults = struct('rms_win_ms',200,'lo_mad',3,'pk_mad',4,'ch_merge_ms',100, ...
+    'min_dur_ms',500,'edge_s',10,'prb_merge_ms',100,'ext_ms',1000,'line_hz',[48 52]);
 dnames = fieldnames(detect_defaults);
 for i = 1:numel(dnames)
     if isfield(detect,dnames{i}) == false
