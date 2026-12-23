@@ -159,7 +159,7 @@
 %     rise_med_ms, decay_med_ms (median of channels), t_centroid (0-1) and
 %     t_crest (1 or more, both median of channels), n_ch, frac_ch, n_shanks,
 %     foot_shank_mm, foot_depth_mm, shank_centroid_mm (mm from shank 1),
-%     depth_centroid_mm (mm down from row 1), spatial_crest (1 or more, 1 with
+%     depth_centroid_mm (mm below the first kept channel of each shank), spatial_crest (1 or more, 1 with
 %     1 channel), peak_z (biggest positive to negative peak
 %     difference, robust SD units; was the envelope's peak z, name kept for the
 %     downstream scripts), rms_sum, peak_hz, hm_width_oct,
@@ -206,7 +206,7 @@
 %     (offset_ms - split), ends_in_post (1 = event ended inside the post window),
 %     then pre_<f> and post_<f> for f = peak_z (biggest positive to negative
 %     peak difference in the window, any V1 channel, robust SD units), rms_sum
-%     (robust SD units), n_ch, frac_ch, n_shanks, foot_shank_mm, foot_depth_mm, depth_mm (mm down from row 1), s1_frac (0-1), peak_hz (Hz), hm_width_oct (octaves).
+%     (robust SD units), n_ch, frac_ch, n_shanks, foot_shank_mm, foot_depth_mm, depth_mm (mm below the first kept channel of each shank), s1_frac (0-1), peak_hz (Hz), hm_width_oct (octaves).
 %     A window with no active channel has n_ch 0, rms_sum 0 and NaN footprint /
 %     depth / spectrum. Fake splits: V1 events with no stim from stim_reach before
 %     onset through split_win_ms past offset, that lasted longer than the t_in
@@ -233,8 +233,10 @@
 % NOTE (inferred data contracts, not verified on real recordings):
 %   - ProbeMaps column order = physical shank order (column 1 = shank 1, the
 %     velocity sign and earliest_interior depend on it), row 1 = the most
-%     superficial contact (source_depth_mm and depth_centroid_mm are measured down from row 1), and 0
-%     marks an empty site.
+%     superficial contact, and 0
+%     marks an empty site. Depths (layout.depth_mm, source_depth_mm,
+%     depth_centroid_mm, depth_mm) start at the first channel of each shank that
+%     wasn't removed, layout.row still counts from row 1.
 %   - oshkosh_detect_funct's downsample has no anti-alias filter, and the 1 kHz
 %     LFP here is made the same way so the timelines match. Anything above
 %     500 Hz in the raw data folds into the PSD.
@@ -425,7 +427,13 @@ for prb = 1:nprb
         layout.shank{prb}(i) = col(1);
         layout.row{prb}(i) = r(1);
     end
-    layout.depth_mm{prb} = (layout.row{prb}-1)*depth_pitch; %mm down from row 1
+    %depth of each channel, 0 = the first channel of its shank that wasn't removed
+    %layout.depth_mm{prb} = (layout.row{prb}-1)*depth_pitch; %mm down from row 1  <- replaced: counted the removed channels at the top, so shanks with a different number removed didn't line up
+    layout.depth_mm{prb} = zeros(1,numel(ids));
+    for s = unique(layout.shank{prb})
+        onshk = layout.shank{prb} == s;
+        layout.depth_mm{prb}(onshk) = (layout.row{prb}(onshk) - min(layout.row{prb}(onshk)))*depth_pitch; %mm below the first kept channel
+    end
 
     %which channels took part in each event, from oshkosh [events x channels]
     nev_prb(prb) = size(oscillations.prbEvent_timestamps{prb},1);

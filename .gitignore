@@ -37,3 +37,6 @@ SpikeSorting_mainTools/
 
 # === Claude Code local settings (personal, not shared) ===
 .claude/settings.local.json
+
+# local only, commit only when Roy asks for it
+/OscillationEvents_InitiationCheck.m
