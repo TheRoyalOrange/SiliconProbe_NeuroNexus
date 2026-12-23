@@ -96,8 +96,10 @@
 %   savefeatures (0/1) - save the tables
 %   detect (struct) - event detection settings passed to oshkosh_detect_funct
 %     (see its header): .rms_win_ms, .lo_mad, .pk_mad, .ch_merge_ms,
-%     .min_dur_ms, .edge_s, .prb_merge_ms, .ext_ms. Defaults = the values
-%     oshkosh always used. .edge_s also trims the MUA baseline
+%     .min_dur_ms, .edge_s, .prb_merge_ms, .ext_ms, .line_hz. Defaults = the values
+%     oshkosh always used, except both merge gaps (100 ms, was 500) and the 50 Hz notch
+%     (.line_hz, new). .edge_s also trims the MUA baseline, .line_hz is also notched
+%     out of the envelopes here (the spectra use the un-notched LFP minus line_excl)
 %   z_thr (double) - crossing level of the robust z envelope (default detect.lo_mad)
 %   chan_pad_ms (double, ms) - how far outside a channel's own chEvent to look for its crossings
 %   min_run_ms (double, ms) - a stretch above z_thr has to last this long for its crossings to count
@@ -319,15 +321,16 @@ savefeatures = 1;
     % 1 = yes (.mat + one .csv per probe)
 
 %%%Event detection (oshkosh_detect_funct)%%%
-%these decide which events exist. The values here are the ones oshkosh always used
+%these decide which events exist. The values here are the ones oshkosh always used, except the two merge gaps (100 instead of 500 ms) and the 50 Hz notch (new)
 detect.rms_win_ms = 200; %ms, moving-RMS window of the envelope oshkosh detects on
 detect.lo_mad = 3; %event edges: RMS above median + this many robust SDs (MAD/0.6745)
 detect.pk_mad = 4; %and the event's RMS peak has to reach median + this many
-detect.ch_merge_ms = 500; %ms, events on the same channel closer than this get merged
+detect.ch_merge_ms = 100; %ms, events on the same channel closer than this get merged (was 500)
 detect.min_dur_ms = 500; %ms, shorter channel events are dropped
 detect.edge_s = 10; %s, events this close to the recording start/end are dropped
-detect.prb_merge_ms = 500; %ms, a probe event = its channels' events merged across gaps shorter than this
+detect.prb_merge_ms = 100; %ms, a probe event = its channels' events merged across gaps shorter than this (was 500)
 detect.ext_ms = 1000; %ms, pad added on each side of every event
+detect.line_hz = [48 52]; %Hz, 50 Hz mains, notched out before the bandpass. One row per notch, [] = no notch
 
 %%%Analysis details%%%
 
@@ -464,6 +467,14 @@ inband = psd_f >= pow_bands(:,1)' & psd_f < pow_bands(:,2)'; % [freqs x bands] w
 %design each filter once: bandpass() builds a new one on every call, which was ~40% of its time.
 %same filter, run with filtfilt like bandpass() does, so the results are identical
 [~,lfp_filt] = bandpass(zeros(1000,1),fq_range,fs,'ImpulseResponse','iir'); %same filter as oshkosh
+%line noise notch(es), same as oshkosh
+nnotch = size(detect.line_hz,1); %0 = no notch
+notch_sos = cell(1,nnotch);
+notch_g = cell(1,nnotch);
+for i = 1:nnotch
+    [z,p,k] = butter(2, detect.line_hz(i,:)/(fs/2), 'stop');
+    [notch_sos{i},notch_g{i}] = zp2sos(z,p,k);
+end
 if MUA == 1
     [~,mua_filt] = bandpass(zeros(30000,1),mua_band,fs30,'ImpulseResponse','iir'); %same filter as NNx_BaseAnalysis
 end
@@ -609,7 +620,11 @@ for file = 1:nfiles
     for b = 1:chblock:nch_all
         blk = b:min(b+chblock-1,nch_all);
         %filt = bandpass(lfp(blk,:)',fq_range,fs,'ImpulseResponse','iir');  <- replaced by the filter designed once above, same result
-        filt = filtfilt(lfp_filt,lfp(blk,:)'); % [ms x channels in block], same filter as oshkosh
+        filt = lfp(blk,:)'; % [ms x channels in block]
+        for i = 1:nnotch
+            filt = filtfilt(notch_sos{i},notch_g{i},filt); %line noise out first, lfp itself stays un-notched for the spectra
+        end
+        filt = filtfilt(lfp_filt,filt); %same filter as oshkosh
         env = abs(hilbert(filt)); %amplitude envelope, uV
         env_med = median(env(base,:),1);
         env_sd = median(abs(env(base,:) - env_med),1)/0.6745; %robust SD (MAD/0.6745), same formula as oshkosh

@@ -188,7 +188,8 @@
 %     envelope moves slowly, so a short window holds few independent points
 %     (4-12 Hz in 500 ms: about 4-8). Pooled PR doesn't have that cap. Event PR
 %     uses each event's own length, so check dur_ms / n_bins before comparing.
-%   - 50 Hz line noise isn't notched, so it sits inside the 30-80 Hz band.
+%   - oshkosh notches out 48-52 Hz (50 Hz line noise) by default, so the snippets
+%     have a small gap there, inside the 30-80 Hz band.
 %   - oshkosh_detect_funct normalizes the TTL to its own max, so a recording
 %     with no stim can read noise as stim (seen on synthetic data). 1ms pulses
 %     can also be missed, since it keeps only 1 of every 30 samples.

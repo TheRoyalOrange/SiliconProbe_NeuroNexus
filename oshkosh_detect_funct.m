@@ -5,7 +5,8 @@ function [oscillations, snippets, probeSnippets, rec_data] = oshkosh_detect_func
 %   channel, from one or more OpenEphys recordings for a single animal,
 %   restricted to one or more whole probes. For each recording folder
 %   listed, loads raw data, downsamples to 1kHz and converts to
-%   microvolts, bandpasses each channel into a single band (bounds set by
+%   microvolts, notches out the 50 Hz mains line noise (detect.line_hz),
+%   bandpasses each channel into a single band (bounds set by
 %   fq_range), computes a moving-RMS envelope, and detects
 %   threshold-crossing events (RMS > median + 3*MAD, peak > median +
 %   4*MAD by default; these and the other detection constants below can be
@@ -86,7 +87,8 @@ function [oscillations, snippets, probeSnippets, rec_data] = oshkosh_detect_func
 %       .TTLch (int) - raw-data row index of the stimulus TTL channel.
 %   detect (struct, optional) - event detection settings. Omitted, empty, or
 %     missing a field = that setting's default (the values this function always
-%     used before, so 7-input calls behave exactly as they did). Fields:
+%     used before, except .line_hz: there was no notch before, now it's on for
+%     every caller). Fields:
 %       .rms_win_ms (double, ms, default 200) - moving-RMS window of the envelope
 %       .lo_mad (double, default 3) - event edges: RMS above median + lo_mad x
 %         robust SD (MAD/0.6745) of that channel's RMS
@@ -101,6 +103,9 @@ function [oscillations, snippets, probeSnippets, rec_data] = oshkosh_detect_func
 %         chEvents merged across gaps shorter than this
 %       .ext_ms (double, ms, default 1000) - pad added on each side for the
 %         ext timestamps and snippets
+%       .line_hz (double, notches x 2, Hz, default [48 52]) - mains line noise,
+%         notched out before the bandpass, so it's out of the thresholds, events and
+%         snippets. One row per notch, [] = no notch. rec_data.lfp1k is NOT notched
 %   data (OpenEphys recording, loaded via Session/continuous .samples) -
 %     raw multi-channel voltage traces at native sampling rate (int16),
 %     downsampled to 1kHz and converted to microvolts (x0.1950).
@@ -240,7 +245,7 @@ function [oscillations, snippets, probeSnippets, rec_data] = oshkosh_detect_func
 %         needed to turn a 30kHz sample into a 1kHz one
 %
 % Dependencies: Requires the OpenEphys MATLAB tools (Session class) and
-%   Signal Processing Toolbox (bandpass, movmean). Requires
+%   Signal Processing Toolbox (bandpass, butter, filtfilt). Requires
 %   <animal>-ProbeInfo.mat to already exist under save_directory (built by
 %   NNx_BaseAnalysis.m or a variant, with Ch_Remove populated via
 %   NNx_editProbeInfo_ChRemove.m), unless ProbeInfo is passed in
@@ -260,7 +265,7 @@ if nargin < 8 || isempty(detect)
     detect = struct();
 end
 detect_defaults = struct('rms_win_ms',200,'lo_mad',3,'pk_mad',4,'ch_merge_ms',500, ...
-    'min_dur_ms',500,'edge_s',10,'prb_merge_ms',500,'ext_ms',1000);
+    'min_dur_ms',500,'edge_s',10,'prb_merge_ms',500,'ext_ms',1000,'line_hz',[48 52]);
 dnames = fieldnames(detect_defaults);
 for i = 1:numel(dnames)
     if isfield(detect,dnames{i}) == false
@@ -353,6 +358,15 @@ end
 
 
 
+%% design the line noise notch(es) once, every file uses the same ones
+nnotch = size(detect.line_hz,1); %0 = no notch
+notch_sos = cell(1,nnotch);
+notch_g = cell(1,nnotch);
+for i = 1:nnotch
+    [z,p,k] = butter(2, detect.line_hz(i,:)/(1000/2), 'stop'); %1000 = the 1kHz the data gets downsampled to
+    [notch_sos{i},notch_g{i}] = zp2sos(z,p,k);
+end
+
 %%
 for file = 1:size(data_directory,1)
     disp(['Running file ' num2str(file)])
@@ -432,9 +446,17 @@ end
 last_occurrence = occurrences(end);
 condition = data_directory{file}(last_occurrence+numel(prefix):end);
 
-%% bandpass
+%% notch out the line noise, then bandpass
 
 data = data(chanals,:);
+
+%50 Hz sits inside fq_range, so without this it goes into the RMS: steady hum raises the thresholds,
+%and hum that comes on with the light stimulus can look like an event
+for i = 1:length(chanals)
+    for j = 1:nnotch
+        data(i,:) = filtfilt(notch_sos{j}, notch_g{j}, data(i,:)); %forwards and backwards, so no time shift
+    end
+end
 
 clear data_filt
 for i = 1:length(chanals)
