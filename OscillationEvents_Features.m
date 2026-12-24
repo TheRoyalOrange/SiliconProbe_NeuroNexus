@@ -10,55 +10,68 @@
 %       (envelope - median) / (MAD/0.6745) over the recording. z_thr follows
 %       detect.lo_mad by default, the level oshkosh puts its event edges at
 %       (median + 3 robust SD on its RMS envelope, unless changed)
-%     - each taking-part channel's onset and offset = interpolated crossings of
-%       z_thr around its own chEvent (first and last stretch above z_thr that
-%       lasts min_run_ms, so spike blips don't count). The event's onset = earliest channel
-%       onset, offset = latest channel offset
-%     - timing between shanks and between probes = envelope cross-correlation (a
-%       z_thr crossing comes earlier for bigger events, the best lag doesn't).
-%       Shank envelope = mean z envelope of its participating channels. The
-%       reference shank (highest envelope peak in the event) stays put over the
-%       event +/- xc_pad_ms, every other shank gets shifted by -xc_max_lag_ms to
-%       +xc_max_lag_ms in 1 ms steps, and the shift with the highest Pearson r is
-%       its lag. V1 - S1: the same with the mean envelope of each probe's
-%       participating channels, over the union of the two matched events (no pad)
-%   Features (numbers match the plan):
-%     timing: 1 duration, 2 inter-event interval, 3 rise and 4 decay time
-%       (10-90% of the event's own envelope peak, largest-envelope channel and median of channels)
-%     temporal shape (each channel's envelope between its own z_thr onset and
-%       offset, negatives set to 0, then the median over channels): t_centroid =
-%       envelope-weighted mean time (0 = onset, 1 = offset), t_crest = max / rms
-%     position (each channel weighted by its envelope peak): shank and depth
-%       centroid (mm), spatial_crest = biggest channel / rms over channels
-%     participation: 5 channels (count + fraction of usable contacts),
-%       6 shanks, 7 footprint along shanks and depth (mm)
-%     amplitude: 8 max amplitude (peak_z) = the biggest difference between a
-%       positive peak and the negative peak next to it (either order) on any
-%       taking-part channel, 9 RMS sum (both: bandpassed LFP in robust SD units)
+%     - each participating channel's onset and offset, from the z_thr crossings
+%       around its own chEvent (first and last stretch above z_thr that lasts
+%       min_run_ms, so spike blips don't count). Onset = the first 1 ms sample at or
+%       above z_thr, offset = the last one, neither interpolated. The event's onset = earliest channel
+%       onset, offset = latest channel offset, and the event window runs between them
+%     - a shank's onset = the earliest channel onset on it
+%     - how alike the shanks are = envelope cross-correlation. Shank envelope = mean
+%       z envelope of its participating channels. The reference shank (highest
+%       envelope peak in the event) stays put over the event +/- xc_pad_ms, every
+%       other shank gets shifted by -xc_max_lag_ms to +xc_max_lag_ms in 1 ms steps,
+%       and the shift with the highest Pearson r is its lag. V1 - S1: the same with
+%       the mean envelope of each probe's participating channels, over the union of
+%       the two matched events (no pad)
+%   Features (* = picked for the clustering, the rest is only tracked. List of
+%     2026-12-24, OscillationEvents_Classification isn't updated to it yet):
+%     timing: duration*, inter-event interval* (first event: from the recording start)
+%     time course, from the collective shape trace = every participating channel's
+%       z envelope with negatives at 0, divided by its own peak in the event, then
+%       averaged: t_centroid = trace-weighted mean time (0 = onset, 1 = offset),
+%       t_crest* = max / rms, rise_ms (10-90% of its peak)
+%       and decay_ms (90-10%), whose 10% points can lie up to walk_ms outside the event
+%     participation: channels (count, and as a fraction* of the channels that joined
+%       at least one event in all recordings of this run), shanks, footprint along
+%       shanks and depth (mm), spatial_crest* = biggest channel / rms over channels,
+%       shank and depth centroid (mm, weighted by each channel's envelope peak)
+%     initiation: depth of the channels that start at the exact onset ms*, shanks that
+%       start within initial_window_ms, last active shank
+%     amplitude, from the collective activity trace = mean z of the participating
+%       channels, then negatives set to 0: its peak* and its median*. Also saved:
+%       peak_z = the biggest difference between a positive peak and the negative peak
+%       next to it (either order) on any channel, and the RMS sum (both: bandpassed
+%       LFP in robust SD units)
 %     spectral: every channel's event spectrum is compared with its own quiet
 %       periods in the same recording (no 1/f fit), then the median over channels.
-%       10 peak frequency (biggest event / quiet ratio) and 11 half-max width
+%       Peak frequency* (biggest event / quiet ratio) and half-max width
 %       (octaves) of the power above quiet. Power of each pow_bands band, two ways:
-%       bandpow = log10(event / quiet), keeps event size in, and bandshare =
+%       bandpow (* for 4-8, 55-80, 8-20 and 25-45 Hz) = log10(event / quiet), keeps
+%       event size in, and bandshare =
 %       part of the event's own total power (0-1), leaves event size out
-%     propagation (shank axis, from the lags of shanks with r >= xc_min_r):
-%       lag range (latest - earliest), 13 normalized curvature, 14 signed velocity
-%       (mm/ms) + R^2 (13 and 14 are 0 with 1 passing shank or a range under
-%       curv_min_range_ms), 15 earliest shank interior. Plus how alike the shanks'
-%       envelopes are (median r, low ones included)
-%     initiation (from the z_thr onsets): 12 onset of each shank, 16 initiating
-%       shanks, 18 laminar source depth (mm). 17 last active shank (z_thr offsets)
-%     cross-probe: 19 overlap with the other probe's events, 20 V1 - S1 lag and
+%     travel along the shanks (oscillation_shankTravel_funct, from the shank
+%       onsets): recruitment speed (signed, mm/ms), curvature*, R^2. Plus how alike
+%       the shanks' envelopes are* (median r, 0 with 1 shank)
+%     coherence* of the notched LFP in each of coh_bands: multitaper
+%       magnitude-squared coherence over the event window, median over channel pairs.
+%       within = same shank 200 um apart, between = same depth on the next shank
+%       (200 um), within100 = same shank 100 um apart (saved only). Both channels have
+%       to take part. No such pair: every participating channel with its neighbors at
+%       that spacing, taking part or not (fallback flag). If that neighbor was
+%       removed, the next kept channel further along the same way
+%     the two bands' envelopes: correlation, best lag, and when each one's extra
+%       amplitude (above its quiet median) sits in the event
+%     cross-probe: overlap* with the other probe's events, V1 - S1 lag and
 %       its r, difference of the z_thr onsets for comparison,
 %       V1 only / S1 only / both, simultaneous
-%     MUA: 21 spike-rate z during the event (per channel then median, and
-%       summed over the taking-part channels)
+%     MUA: spike-rate z during the event (per channel then median, and
+%       summed over the participating channels)
 %     labels: stim during the event (pre_pad_ms before onset through offset), and
-%       linear / diverging / converging (only with min_shanks_label or more).
-%       Linear = small curvature and a clear velocity fit, diverging = curvature
-%       > 0 and the earliest shank is interior, converging = curvature < 0 and
-%       the latest shank is interior (interior = neither the
-%       first nor the last passing shank has, or shares, the earliest / latest lag)
+%       linear / diverging / converging (only with min_shanks_label or more), from
+%       the shank onsets. Linear = small curvature and a clear velocity fit, diverging
+%       = curvature > 0 and the earliest shank is interior, converging = curvature < 0
+%       and the latest shank is interior (interior = neither the first nor the last
+%       participating shank has, or shares, the earliest / latest onset)
 %   Stim split (V1 only, recordings matching split_conds): every V1 event with a
 %     stim between its onset_ms and offset_ms (no pad) is split at the first such
 %     stim, and the window before ([stim - split_win_ms, stim)) and after
@@ -105,14 +118,17 @@
 %   min_run_ms (double, ms) - a stretch above z_thr has to last this long for its crossings to count
 %   walk_ms (double, ms) - how far past the crossings to look for the 10% points of rise/decay
 %   shank_pitch, depth_pitch (double, mm) - distance between shanks / contacts
-%   init_tol_ms (double, ms) - shanks/contacts this close to the earliest onset count as initiating
-%   curv_min_range_ms (double, ms) - shank lag range below this = near-simultaneous,
-%     curvature / velocity / R^2 set to 0 (placeholder, choose it from xcReport)
+%   initial_window_ms (double, ms) - shanks starting this close to the event onset
+%     count as initiating
 %   range_cuts (double, 1 x cutoffs, ms) - cutoffs compared in xcReport
 %   xc_max_lag_ms (double, ms) - largest shift tested in the cross-correlations
 %   xc_pad_ms (double, ms) - envelope added on both sides of the event for the shanks
-%   xc_min_r (double, r) - smallest correlation a shank needs to be used for
-%     velocity, curvature and labels, and a V1 - S1 lag to be probe_lag_ok (placeholder)
+%   xc_min_r (double, r) - smallest correlation a shank needs to count in n_xc_shanks
+%     and shank_lag_range_ms, and a V1 - S1 lag to be probe_lag_ok (placeholder)
+%   coh_bands (double, 2 x 2, Hz) - lower and upper band of the coherence and the
+%     band envelopes, [from, to)
+%   coh_nw, coh_ntap (double) - multitaper time-bandwidth product and number of tapers
+%   env_max_lag_ms (double, ms) - largest shift tested between the two bands' envelopes
 %   pow_bands (double, bands x 2, Hz) - band power bands, [from, to)
 %   pre_pad_ms (double, ms) - a stim this long before the onset still counts as during the event (default detect.ext_ms)
 %   spec_range (double, 1x2, Hz), line_excl (double, 1x2, Hz) - peak search and
@@ -138,11 +154,11 @@
 %   layout (struct) - per probe {1 x probes}: .chans (indices into
 %     oscillations.chanals), .shank, .row (ProbeMaps column / row of each
 %     channel), .depth_mm, .part ([events x channels] logical, oshkosh
-%     participation), plus .usable and .nshank [1 x probes]
+%     participation), plus .usable, .nshank and .n_active (channels with an onset in
+%     at least one event) [1 x probes]
 %   chFeat (cell, 1 x probes) - struct of [events x channels] doubles, NaN where a
-%     channel doesn't take part: .on, .off (ms, interpolated crossings), .pk
-%     (envelope peak, robust z), .pkt (ms), .rise, .decay (ms),
-%     .t_centroid (0-1, fraction of .on to .off), .t_crest (1 or more), .amp (biggest
+%     channel doesn't take part: .on (ms, whole, first sample at or above z_thr),
+%     .off (ms, whole, last sample at or above z_thr), .pk (envelope peak, robust z), .pkt (ms), .amp (biggest
 %     positive to negative peak difference, robust SD units, NaN if the event has
 %     fewer than 2 peaks), .rms (robust SD units), .spikes (count in the event), .mua_z
 %   psd_f (double, freqs x 1, Hz), psdEv (cell, 1 x probes) - [events x freqs]
@@ -157,26 +173,34 @@
 %     NaN if a recording has no quiet bin
 %   eventFeatures (cell, 1 x probes) - table, one row per prbEvent:
 %     file, condition, event (oshkosh per-file index), osh_start, osh_stop (ms),
-%     onset_ms, offset_ms, dur_ms, iei_ms, rise_ms, decay_ms (peak channel),
-%     rise_med_ms, decay_med_ms (median of channels), t_centroid (0-1) and
-%     t_crest (1 or more, both median of channels), n_ch, frac_ch, n_shanks,
+%     onset_ms, offset_ms, dur_ms, iei_ms, t_centroid (0-1), t_crest (1 or more),
+%     rise_ms, decay_ms (NaN = 10% point not reached within walk_ms), coll_peak_z,
+%     coll_med_z (robust z, 0 or more), coh_<kind>_<from>_<to> (0-1, kind = within /
+%     between / within100, unrelated channels give about 1/coh_ntap), n_pairs_<kind>,
+%     band_env_r, band_env_r_shift (upper band shifted by half the event),
+%     band_env_lag_ms (positive = upper band later), band_env_lag_r (all medians over
+%     channels), t_centroid_8_20, t_centroid_25_45 (0-1), fallback_<kind> (logical, no
+%     participating pair), n_ch, frac_ch (out of layout.n_active), n_shanks,
 %     foot_shank_mm, foot_depth_mm, shank_centroid_mm (mm from shank 1),
 %     depth_centroid_mm (mm below the first kept channel of each shank), spatial_crest (1 or more, 1 with
 %     1 channel), peak_z (biggest positive to negative peak
 %     difference, robust SD units; was the envelope's peak z, name kept for the
 %     downstream scripts), rms_sum, peak_hz, hm_width_oct,
-%     bandpow_4_8, bandpow_8_15, bandpow_15_25, bandpow_25_45 (log10 of
-%     event / quiet band power, 1 = 10x quiet), bandshare_4_8, bandshare_8_15,
-%     bandshare_15_25, bandshare_25_45 (band / total spec_range power, 0-1), shank_onset_ms ([events x shanks]
-%     ms, earliest z_thr onset of the shank, NaN = shank not taking part, only used
-%     for n_init_shanks and source_depth_mm), shank_lag_ms ([events x shanks] ms
+%     bandpow_<from>_<to> (log10 of event / quiet band power, 1 = 10x quiet) and
+%     bandshare_<from>_<to> (band / total spec_range power, 0-1) for every pow_bands
+%     row, shank_onset_ms ([events x shanks] ms, NaN = shank not taking part),
+%     shank_lag_ms ([events x shanks] ms
 %     after the reference shank, positive = later, reference = 0, NaN = shank not
 %     taking part), shank_xc_r ([events x shanks] r at that lag, reference = 1, NaN =
-%     shank not taking part), shank_xc_r_med (median over all taking-part shanks but
-%     the reference, NaN with 1 shank), n_xc_shanks (shanks with r >= xc_min_r, the
-%     reference counts), shank_lag_range_ms (latest - earliest of those, 0 with 1),
-%     curvature, velocity_mm_ms, velocity_r2, earliest_interior, n_init_shanks,
-%     last_shank, source_depth_mm, other_overlap, probe_lag_ms (V1 - S1
+%     shank not taking part), shank_xc_r_med (median over all participating shanks but
+%     the reference, 0 with 1 shank), single_shank (logical), n_xc_shanks (shanks with
+%     r >= xc_min_r, the reference counts), shank_lag_range_ms (latest - earliest of
+%     those, 0 with 1), shank_onset_range_ms (latest - earliest shank onset),
+%     recruit_speed_mm_ms (0 = no new shanks), n_added_shanks, added_lag_ms ([events x
+%     shanks] ms per shank step, NaN = not a new shank), speed_tie (logical),
+%     curvature, velocity_r2 (0-1, -1 with fewer than 3 shanks or identical onsets),
+%     earliest_interior, n_init_shanks, init_ch_depth_mm,
+%     last_shank, other_overlap, probe_lag_ms (V1 - S1
 %     cross-correlation lag, positive = V1 later, NaN = no overlapping event),
 %     probe_lag_r (r at that lag), probe_lag_ok (logical, r >= xc_min_r, false
 %     without a pair), probe_onset_diff_ms (same pairs, V1 - S1 onset_ms),
@@ -195,10 +219,17 @@
 %     (shanks compared with a reference), n_at_limit (best lag = +/-xc_max_lag_ms),
 %     n_low_r (r < xc_min_r), n_pairs, n_pairs_at_limit, n_pairs_low_r (the same for
 %     V1 - S1), r_pct (percentiles 5 10 25 50 75 90 95 of the shank r's), and for
-%     events with min_shanks_label passing shanks or more: n_events, n_set_to_0 and
-%     frac_set_to_0 (lag range under curv_min_range_ms), range_pct_ms (same
-%     percentiles, ms), frac_below_cut (fraction under each of range_cuts). Also
-%     plotted at the end
+%     events with 3 participating shanks or more: n_events, n_set_to_0 and
+%     frac_set_to_0 (shank onset range within initial_window_ms), range_pct_ms (same
+%     percentiles of the onset range, ms), frac_below_cut (fraction within each of
+%     range_cuts). Also plotted at the end
+%   init_ch (cell, 1 x probes) - [events x channels] logical, channels whose onset is
+%     the exact ms of the event onset. Columns like layout.chans
+%   initReport (table, probes x (files + 1) x channels rows) - probe, file (0 = all),
+%     channel (raw ID), shank, row (ProbeMaps), depth_mm (from the first kept channel), n_initiated, pct_initiated (% of that recording's
+%     events; tied channels all count, so a probe can add up to more than 100)
+%   dirBias (table, probes x (files + 1) rows) - probe, file (0 = all), n_pos, n_neg,
+%     n_zero (sign of recruit_speed_mm_ms), bias = (n_pos - n_neg)/(n_pos + n_neg)
 %   stimSplit (table, one row per split, V1 only) - file, condition, group
 %     ("normal" / "TTX"), kind ("stim" = a real stim inside the event, "fake" =
 %     a non-stim event split at a real split's t_in), ev_row (row of
@@ -216,7 +247,7 @@
 %     n_fake_splits, t_in_q25_med_q75_ms (of the real splits)
 %   Saved (savefeatures = 1), in <save_directory>\OscillationEvents\<animal>\:
 %     <animal>-EventFeatures.mat (eventFeatures, chFeat, psdEv, psdRel, quietPsd, quietPow, psd_f, layout,
-%     oscillations, fileReport, featureReport, xcReport, stimSplit, splitReport, settings
+%     oscillations, fileReport, featureReport, xcReport, stimSplit, splitReport, init_ch, initReport, dirBias, settings
 %     incl. .detect and the split settings), <animal>-EventFeatures-probe<N>.csv,
 %     one per probe, and <animal>-StimSplit-V1.csv
 %   MUA spike cache (MUA = 1, always saved), same folder:
@@ -227,18 +258,20 @@
 %     force a new spike detection
 %
 % Dependencies: NNx_BaseAnalysis.m (builds ProbeInfo and the stim files),
-%   NNx_editProbeInfo_ChRemove.m (Ch_Remove), oshkosh_detect_funct.m (its 4th
+%   NNx_editProbeInfo_ChRemove.m (Ch_Remove), oscillation_shankTravel_funct.m
+%   (speed and curvature), oshkosh_detect_funct.m (its 4th
 %   output rec_data gives the 1 kHz LFP, so each raw file is read only once),
 %   uipickfiles, OpenEphys MATLAB tools (Session), Signal Processing Toolbox
-%   (bandpass to design the filters once, filtfilt, hilbert, pwelch).
+%   (bandpass to design the filters once, filtfilt, hilbert, pwelch, dpss).
 %
 % NOTE (inferred data contracts, not verified on real recordings):
 %   - ProbeMaps column order = physical shank order (column 1 = shank 1, the
-%     velocity sign and earliest_interior depend on it), row 1 = the most
+%     speed sign and earliest_interior depend on it), row 1 = the most
 %     superficial contact, and 0
-%     marks an empty site. Depths (layout.depth_mm, source_depth_mm,
+%     marks an empty site. Depths (layout.depth_mm, init_ch_depth_mm,
 %     depth_centroid_mm, depth_mm) start at the first channel of each shank that
-%     wasn't removed, layout.row still counts from row 1.
+%     wasn't removed, and so do foot_depth_mm and the coherence pairs' "same depth".
+%     layout.row and the stim split's foot_depth_mm still count from row 1.
 %   - oshkosh_detect_funct's downsample has no anti-alias filter, and the 1 kHz
 %     LFP here is made the same way so the timelines match. Anything above
 %     500 Hz in the raw data folds into the PSD.
@@ -255,9 +288,13 @@
 %     hm_width_oct). quietPow averages over a band's freqs first, which makes the
 %     bias smaller and different per band, so it's left as is: an event that's just
 %     like quiet scores slightly above 0 in bandpow, not exactly 0.
-%   - n_shanks counts every participating shank (z_thr crossings), but the
-%     propagation features and prop_label only use shanks with r >= xc_min_r, so an
-%     event can have n_shanks = 3 and still be "too few shanks".
+%   - frac_ch counts out of the channels active in the recordings picked for this
+%     run, so pick all of an animal's recordings. The stim split's frac_ch still
+%     counts out of every usable contact.
+%   - Speed 0 = no shank added after the initiating ones. It's a flag more than a
+%     speed: an event where every shank starts together also gets 0.
+%   - The tapers' frequency smoothing is coh_nw / event length on each side (3 Hz for
+%     a 1 s event, 6 Hz for 0.5 s), so short events blur the coherence bands.
 %   - Participating channels in the cross-correlations = the ones with a z_thr
 %     crossing (same as n_ch), so oshkosh channels without one are left out.
 %   - Stim files only hold onsets (stim_times, 1 kHz samples of the
@@ -345,14 +382,19 @@ shank_pitch = 0.2; %mm between shanks
 depth_pitch = 0.1; %mm between contacts on a shank
 
 %propagation
-init_tol_ms = 1; %ms, shanks (and contacts) this close to the earliest onset count as initiating
-curv_min_range_ms = 3; %ms, placeholder. Shank lags closer together than this (latest - earliest) = near-simultaneous, so curvature, velocity and R^2 are set to 0
-range_cuts = [1 2 3 5 10 15 20 30]; %ms, cutoffs to compare in xcReport, to pick a proper curv_min_range_ms later (changes no feature)
+initial_window_ms = 5; %ms, shanks starting this close to the event onset count as initiating (all of them inside it = curvature and speed 0). Replaces init_tol_ms
+range_cuts = [1 2 3 5 10 15 20 30]; %ms, cutoffs to compare in xcReport: how many events have all their shank onsets this close together? (changes no feature)
 
-%envelope cross-correlation (how much later is one shank than another, and V1 than S1?)
+%envelope cross-correlation (how alike are the shanks, and how much later is V1 than S1?)
 xc_max_lag_ms = 300; %ms, largest shift tested in both directions, 1 ms steps
 xc_pad_ms = 200; %ms, how much envelope to add before the event onset and after the offset for the shanks
-xc_min_r = 0.5; %placeholder. A shank needs at least this correlation at its best lag to be used for velocity, curvature and the labels
+xc_min_r = 0.5; %placeholder. A shank needs at least this correlation at its best lag to count in n_xc_shanks and shank_lag_range_ms
+
+%coherence and the two bands' envelopes
+coh_bands = [8 20; 25 45]; %Hz, lower and upper band, [from, up to but not including]. Used for the coherence and for how the two bands' envelopes relate
+coh_nw = 3; %multitaper time-bandwidth product, the same for every event
+coh_ntap = 5; %number of tapers, the same for every event (coherence of unrelated channels sits around 1/this, not 0)
+env_max_lag_ms = 100; %ms, largest shift tested between the two bands' envelopes, both directions
 
 %stim label: a stim from this long before the onset through the offset counts as during the event
 pre_pad_ms = detect.ext_ms; %ms, the pad oshkosh adds before each event (set a number to unlink them)
@@ -361,7 +403,7 @@ pre_pad_ms = detect.ext_ms; %ms, the pad oshkosh adds before each event (set a n
 spec_range = [2 80]; %Hz, range of the peak search and the total power (and of the stim split's 1/f fit)
 line_excl = [45 55]; %Hz, left out of all of those (50 Hz mains)
 welch_ms = 500; %ms, Welch window (shorter events use their whole length), and the length of the quiet bins
-pow_bands = [4 8; 8 15; 15 25; 25 45]; %Hz, [from, up to but not including]. Each band gets a bandpow_<from>_<to> and a bandshare_<from>_<to> column (new names also go in clust_feats and spec_feats of OscillationEvents_Classification)
+pow_bands = [4 8; 8 13; 13 30; 30 45; 55 80; 8 20; 25 45]; %Hz, [from, up to but not including]. The five usual bands, then the two custom ones. Each band gets a bandpow_<from>_<to> and a bandshare_<from>_<to> column (new names also go in clust_feats and band_set of OscillationEvents_Classification, and in feat_list of OscillationEvents_FeatureCheck)
 
 %MUA
 mua_band = [300 6000]; %Hz, same as NNx_BaseAnalysis
@@ -446,6 +488,43 @@ for prb = 1:nprb
     end
 end
 
+%channel pairs for the coherence: every channel and its neighbor a fixed step away, in both directions
+coh_kinds = {'within','between','within100'}; %same shank 200 um apart, same depth on the next shank (200 um), same shank 100 um apart
+coh_step = [2 0; 0 1; 1 0]; %depths and shanks between the two channels of each kind
+coh_nb = cell(nprb,3); %{probe,kind} [channels x 2] neighbor toward lower / higher numbers, 0 = none
+coh_pairs = cell(nprb,3); %{probe,kind} [pairs x 2] every pair at exactly that spacing, positions in layout.chans
+for prb = 1:nprb
+    site = zeros(size(ProbeInfo.ProbeMaps{probes(prb)})); % [depths x shanks] which kept channel sits where, row 1 = the first kept channel of each shank, 0 = removed or empty
+    drow = round(layout.depth_mm{prb}/depth_pitch) + 1; % [1 x channels] depth as a row number, so the same row = the same depth on every shank
+    for c = 1:layout.usable(prb)
+        site(drow(c),layout.shank{prb}(c)) = c;
+    end
+    for k = 1:3
+        coh_nb{prb,k} = zeros(layout.usable(prb),2);
+        coh_pairs{prb,k} = zeros(0,2);
+        for c = 1:layout.usable(prb)
+            for d = 1:2
+                way = 2*d - 3; %-1 = up / lower shank, 1 = down / higher shank
+                r = drow(c) + way*coh_step(k,1);
+                s = layout.shank{prb}(c) + way*coh_step(k,2);
+                moved = 0;
+                %if that site was removed, keep going the same way until there's a kept one (or the probe ends)
+                while r >= 1 && r <= size(site,1) && s >= 1 && s <= size(site,2) && site(r,s) == 0
+                    r = r + way*(coh_step(k,1) > 0);
+                    s = s + way*(coh_step(k,2) > 0);
+                    moved = 1;
+                end
+                if r >= 1 && r <= size(site,1) && s >= 1 && s <= size(site,2)
+                    coh_nb{prb,k}(c,d) = site(r,s);
+                    if moved == 0 && d == 2 %one direction only, so no pair counts twice
+                        coh_pairs{prb,k}(end+1,:) = [c site(r,s)];
+                    end
+                end
+            end
+        end
+    end
+end
+
 %which raw-data rows hold the analyzed channels (reorder remaps them, same as oshkosh). Only used to read the 30 kHz data for MUA
 if reorder == 1
     rows = newchannelidx(oscillations.chanals);
@@ -475,6 +554,11 @@ for i = 1:nnotch
     [z,p,k] = butter(2, detect.line_hz(i,:)/(fs/2), 'stop');
     [notch_sos{i},notch_g{i}] = zp2sos(z,p,k);
 end
+%lower and upper band, for how the two bands' envelopes relate
+band_filt = cell(1,2);
+for b = 1:2
+    [~,band_filt{b}] = bandpass(zeros(1000,1),coh_bands(b,:),fs,'ImpulseResponse','iir');
+end
 if MUA == 1
     [~,mua_filt] = bandpass(zeros(30000,1),mua_band,fs30,'ImpulseResponse','iir'); %same filter as NNx_BaseAnalysis
 end
@@ -496,10 +580,27 @@ ev_off = cell(1,nprb); %[events x 1] ms, latest channel offset
 stim_during = cell(1,nprb);
 mua_z_med = cell(1,nprb);
 mua_z_sum = cell(1,nprb);
+evFeat = cell(1,nprb); %struct of [events x 1] columns measured once per event in the loop below, they go straight into the event table
+
+%names of the coherence columns, e.g. coh_within_8_20
+coh_names = cell(3,2); %{kind,band}
+for k = 1:3
+    for b = 1:2
+        coh_names{k,b} = sprintf('coh_%s_%d_%d',coh_kinds{k},coh_bands(b,1),coh_bands(b,2));
+    end
+end
+tc_names = {sprintf('t_centroid_%d_%d',coh_bands(1,:)), sprintf('t_centroid_%d_%d',coh_bands(2,:))}; %centroid of each band's envelope
+loop_feats = [{'t_centroid','t_crest','rise_ms','decay_ms','coll_peak_z','coll_med_z'} coh_names(:)' strcat('n_pairs_',coh_kinds) ...
+    {'band_env_r','band_env_r_shift','band_env_lag_ms','band_env_lag_r'} tc_names];
 for prb = 1:nprb
+    for f = 1:numel(loop_feats)
+        evFeat{prb}.(loop_feats{f}) = nan(nev_prb(prb),1);
+    end
+    for k = 1:3
+        evFeat{prb}.(['fallback_' coh_kinds{k}]) = false(nev_prb(prb),1);
+    end
     blank = nan(nev_prb(prb),layout.usable(prb)); % [events x channels]
-    chFeat{prb} = struct('on',blank,'off',blank,'pk',blank,'pkt',blank,'rise',blank,'decay',blank,'t_centroid',blank,'t_crest',blank, ...
-        'amp',blank,'rms',blank,'spikes',blank,'mua_z',blank);
+    chFeat{prb} = struct('on',blank,'off',blank,'pk',blank,'pkt',blank,'amp',blank,'rms',blank,'spikes',blank,'mua_z',blank);
     psdEv{prb} = nan(nev_prb(prb),numel(psd_f));
     psdRel{prb} = nan(nev_prb(prb),numel(psd_f));
     bandpow{prb} = nan(nev_prb(prb),nband);
@@ -617,12 +718,18 @@ for file = 1:nfiles
     base = 5000:nms-5000; %baseline stretch, same as oshkosh (leaves out the first/last 5 s)
     z = zeros(nch_all,nms,'single'); % [channels x ms] robust z envelope, single halves the memory
     filtn = zeros(nch_all,nms,'single'); % [channels x ms] bandpassed LFP / its robust SD
+    lfpn = zeros(nch_all,nms,'single'); % [channels x ms] notched LFP, uV, for the coherence
+    benv = {zeros(nch_all,nms,'single'), zeros(nch_all,nms,'single')}; %{lower, upper band} [channels x ms] Hilbert envelope, uV
     for b = 1:chblock:nch_all
         blk = b:min(b+chblock-1,nch_all);
         %filt = bandpass(lfp(blk,:)',fq_range,fs,'ImpulseResponse','iir');  <- replaced by the filter designed once above, same result
         filt = lfp(blk,:)'; % [ms x channels in block]
         for i = 1:nnotch
             filt = filtfilt(notch_sos{i},notch_g{i},filt); %line noise out first, lfp itself stays un-notched for the spectra
+        end
+        lfpn(blk,:) = single(filt)';
+        for i = 1:2
+            benv{i}(blk,:) = single(abs(hilbert(filtfilt(band_filt{i},filt))))';
         end
         filt = filtfilt(lfp_filt,filt); %same filter as oshkosh
         env = abs(hilbert(filt)); %amplitude envelope, uV
@@ -650,6 +757,12 @@ for file = 1:nfiles
         okms(stim_pulses{file}(r,1):min(stim_pulses{file}(r,2) + stim_reach,nms)) = false;
     end
 
+    %each channel's typical quiet envelope in the lower and upper band
+    benv_quiet = zeros(nch_all,2); % [channels x bands] uV, NaN without quiet time
+    for b = 1:2
+        benv_quiet(:,b) = median(benv{b}(:,okms),2);
+    end
+
     %cut it into Welch-window long bins, keep the ones that are quiet all the way through
     nbq = floor(nms/welch_ms);
     quietbin = all(reshape(okms(1:nbq*welch_ms),welch_ms,nbq),1); % [1 x bins]
@@ -670,7 +783,7 @@ for file = 1:nfiles
     end
     quiet_time_s(file) = toc(t_quiet);
 
-    %each event of this recording: every taking-part channel's crossings, peak, rise and decay
+    %each event of this recording: every taking-part channel's crossings and peak, then what the event as a whole looks like
     disp('Features: Finding crossings in every event')
     for prb = 1:nprb
         chans = layout.chans{prb};
@@ -709,75 +822,32 @@ for file = 1:nfiles
                 re = find(d == -1) - 1; %last sample of each stretch
                 long = re - rs + 1 >= min_run_ms;
 
-                %onset = upward crossing of the first long stretch, offset = downward crossing of the last one, both interpolated between samples
+                %onset = first ms at or above z_thr of the first long stretch, offset = last ms at or above z_thr of the last one
                 up = find(long & rs > lo & rs <= ce_l, 1);
                 dn = find(long & re >= cs_l & re < hi, 1, 'last');
                 if isempty(up) == true || isempty(dn) == true
                     n_nocross(prb) = n_nocross(prb) + 1;
                     continue
                 end
-                i = rs(up) - 1; %last sample below
-                t_on = i + (z_thr - zz(i))/(zz(i+1) - zz(i)); %local sample
-                i = re(dn); %last sample above
-                t_off = i + (zz(i) - z_thr)/(zz(i) - zz(i+1));
+                %i = rs(up) - 1; %last sample below
+                %t_on = i + (z_thr - zz(i))/(zz(i+1) - zz(i)); %local sample  <- replaced: whole ms now (= ceil of this), so channels starting together tie exactly
+                t_on = rs(up); %local sample
+                %i = re(dn); %last sample above
+                %t_off = i + (zz(i) - z_thr)/(zz(i) - zz(i+1));  <- replaced: whole ms now, like the onset
+                t_off = re(dn);
                 if t_off <= t_on
                     n_nocross(prb) = n_nocross(prb) + 1;
                     continue
                 end
 
                 %peak of the envelope between the crossings
-                i1 = ceil(t_on);
-                i2 = max(floor(t_off),i1);
-                [pk,ip] = max(zz(i1:i2));
-                pkt = i1 + ip - 1;
-
-                %rise: last time below 10% of the peak before it, then the first time from there that it reaches 90%
-                %(going for the 90% point first would catch little dips near the peak instead of the leading edge)
-                lv10 = 0.1*pk;
-                lv90 = 0.9*pk;
-                rise = NaN;
-                j = pkt;
-                while j > 1 && zz(j) >= lv10
-                    j = j - 1;
-                end
-                if zz(j) < lv10
-                    t10 = j + (lv10 - zz(j))/(zz(j+1) - zz(j));
-                    while zz(j) < lv90 %the peak is above 90%, so this always stops
-                        j = j + 1;
-                    end
-                    t90 = (j-1) + (lv90 - zz(j-1))/(zz(j) - zz(j-1));
-                    rise = t90 - t10;
-                end
-
-                %decay: first time below 10% after the peak, then the last time before that it was still at 90%
-                decay = NaN;
-                j = pkt;
-                while j < numel(zz) && zz(j) >= lv10
-                    j = j + 1;
-                end
-                if zz(j) < lv10
-                    t10 = (j-1) + (zz(j-1) - lv10)/(zz(j-1) - zz(j));
-                    while zz(j) < lv90
-                        j = j - 1;
-                    end
-                    t90 = j + (zz(j) - lv90)/(zz(j) - zz(j+1));
-                    decay = t10 - t90;
-                end
-
-                %temporal shape: this channel's envelope between its own z_thr crossings (t_on to t_off), negatives set to 0
-                tin = i1:i2; %local samples between the crossings
-                ze = max(zz(tin),0);
-                t_cen = (sum(ze.*tin)/sum(ze) - t_on)/(t_off - t_on); %when the envelope's weight sits, 0 = at the onset, 0.5 = middle, 1 = at the offset
-                t_cre = max(ze)/sqrt(mean(ze.^2)); %1 = flat, higher = one sharp peak
+                [pk,ip] = max(zz(t_on:t_off));
+                pkt = t_on + ip - 1;
 
                 chFeat{prb}.on(ev,c) = t_on + a - 1; %local to recording ms
                 chFeat{prb}.off(ev,c) = t_off + a - 1;
                 chFeat{prb}.pk(ev,c) = pk;
                 chFeat{prb}.pkt(ev,c) = pkt + a - 1;
-                chFeat{prb}.rise(ev,c) = rise; %NaN if the 10% point wasn't reached within walk_ms
-                chFeat{prb}.decay(ev,c) = decay;
-                chFeat{prb}.t_centroid(ev,c) = t_cen;
-                chFeat{prb}.t_crest(ev,c) = t_cre;
             end
 
             %the combined event: earliest channel onset to latest channel offset
@@ -792,15 +862,15 @@ for file = 1:nfiles
             %plus xc_max_lag_ms more on both sides so there's data left to shift into
             shk = layout.shank{prb};
             shks = unique(shk(ok)); %participating shanks
-            x1 = max(ceil(ev_on{prb}(ev)) - xc_pad_ms, 1 + xc_max_lag_ms); %first and last ms of the reference's stretch
-            x2 = min(floor(ev_off{prb}(ev)) + xc_pad_ms, nms - xc_max_lag_ms);
+            x1 = max(ev_on{prb}(ev) - xc_pad_ms, 1 + xc_max_lag_ms); %first and last ms of the reference's stretch
+            x2 = min(ev_off{prb}(ev) + xc_pad_ms, nms - xc_max_lag_ms);
             senv = zeros(numel(shks),x2 - x1 + 1 + 2*xc_max_lag_ms); % [shanks x ms]
             for s = 1:numel(shks)
                 senv(s,:) = mean(double(z(chans(ok & shk == shks(s)),x1 - xc_max_lag_ms:x2 + xc_max_lag_ms)),1);
             end
 
             %reference = the shank whose envelope peaks highest inside the event, its lag is 0 and its r is 1
-            inev = (ceil(ev_on{prb}(ev)):floor(ev_off{prb}(ev))) - (x1 - xc_max_lag_ms) + 1; %the event itself, in senv columns
+            inev = (ev_on{prb}(ev):ev_off{prb}(ev)) - (x1 - xc_max_lag_ms) + 1; %the event itself, in senv columns
             [~,ir] = max(max(senv(:,inev),[],2));
             xc_ref{prb}(ev) = shks(ir);
             shank_lag{prb}(ev,shks(ir)) = 0;
@@ -823,9 +893,128 @@ for file = 1:nfiles
             P = stim_pulses{file};
             stim_during{prb}(ev) = any(P(:,1) <= ev_off{prb}(ev) & P(:,2) >= ev_on{prb}(ev) - pre_pad_ms);
 
-            w = ceil(ev_on{prb}(ev)):floor(ev_off{prb}(ev)); %ms inside the combined event
+            w = ev_on{prb}(ev):ev_off{prb}(ev); %ms inside the combined event
             if numel(w) < 3
                 continue %a blip shorter than a few ms, nothing to take a spectrum of
+            end
+
+            %envelopes of the participating channels, with walk_ms extra on both sides for the 10% points of rise and decay
+            wa = max(w(1) - walk_ms,1);
+            zw = double(z(chans(ok),wa:min(w(end) + walk_ms,nms))); % [participating channels x ms]
+            in = w - wa + 1; %the event window, in zw columns
+
+            %collective activity: mean z of the participating channels, negatives set to 0
+            coll = max(mean(zw(:,in),1),0); % [1 x ms in event]
+            evFeat{prb}.coll_peak_z(ev) = max(coll);
+            evFeat{prb}.coll_med_z(ev) = median(coll);
+
+            %collective shape: each channel's envelope with negatives at 0, as a fraction of its own peak in the event, then averaged
+            chpk = max(zw(:,in),[],2); % [participating channels x 1]
+            shp = mean(max(zw,0)./chpk,1); % [1 x ms], outside the event it's scaled the same way
+            tr = shp(in);
+            evFeat{prb}.t_centroid(ev) = sum(tr.*(0:numel(tr)-1))/sum(tr)/(numel(tr)-1); %when the weight sits, 0 = at the onset, 0.5 = middle, 1 = at the offset
+            evFeat{prb}.t_crest(ev) = max(tr)/sqrt(mean(tr.^2)); %1 = flat, higher = one sharp peak
+
+            %rise of that trace: last time below 10% of the peak before it, then the first time from there that it reaches 90%
+            %(going for the 90% point first would catch little dips near the peak instead of the leading edge)
+            [pk,ip] = max(tr);
+            pkt = in(1) + ip - 1;
+            lv10 = 0.1*pk;
+            lv90 = 0.9*pk;
+            j = pkt;
+            while j > 1 && shp(j) >= lv10
+                j = j - 1;
+            end
+            if shp(j) < lv10 %stays NaN if the 10% point wasn't reached within walk_ms
+                t10 = j + (lv10 - shp(j))/(shp(j+1) - shp(j));
+                while shp(j) < lv90 %the peak is above 90%, so this always stops
+                    j = j + 1;
+                end
+                t90 = (j-1) + (lv90 - shp(j-1))/(shp(j) - shp(j-1));
+                evFeat{prb}.rise_ms(ev) = t90 - t10;
+            end
+
+            %decay: first time below 10% after the peak, then the last time before that it was still at 90%
+            j = pkt;
+            while j < numel(shp) && shp(j) >= lv10
+                j = j + 1;
+            end
+            if shp(j) < lv10
+                t10 = (j-1) + (shp(j-1) - lv10)/(shp(j-1) - shp(j));
+                while shp(j) < lv90
+                    j = j - 1;
+                end
+                t90 = j + (shp(j) - lv90)/(shp(j) - shp(j+1));
+                evFeat{prb}.decay_ms(ev) = t10 - t90;
+            end
+
+            %coherence: which channel pairs does this event get? the ones where both channels take part
+            prs = cell(1,3); %{kind} [pairs x 2]
+            for k = 1:3
+                prs{k} = coh_pairs{prb,k};
+                prs{k} = prs{k}(ok(prs{k}(:,1)) & ok(prs{k}(:,2)),:);
+                if isempty(prs{k}) == true
+                    %no such pair: every participating channel with its neighbors at that spacing, taking part or not
+                    c = find(ok)';
+                    prs{k} = [c coh_nb{prb,k}(c,1); c coh_nb{prb,k}(c,2)];
+                    prs{k} = unique(sort(prs{k}(prs{k}(:,2) > 0,:),2),'rows');
+                    evFeat{prb}.(['fallback_' coh_kinds{k}])(ev) = true;
+                end
+                evFeat{prb}.(['n_pairs_' coh_kinds{k}])(ev) = size(prs{k},1);
+            end
+
+            %multitaper spectra of every channel in those pairs (notched LFP), only the freqs of the two bands
+            nfft = 2^nextpow2(max(numel(w),fs)); %1 Hz steps or finer
+            fq = (0:nfft-1)*fs/nfft;
+            infq = fq >= coh_bands(:,1) & fq < coh_bands(:,2); % [bands x freqs]
+            fuse = any(infq,1);
+            tap = dpss(numel(w),coh_nw,coh_ntap); % [ms x tapers]
+            J = nan(sum(fuse),coh_ntap,numel(chans)); % [freqs x tapers x channels], complex once filled
+            for c = unique(vertcat(prs{:}))'
+                x = double(lfpn(chans(c),w))';
+                sp1 = fft((x - mean(x)).*tap,nfft);
+                J(:,:,c) = sp1(fuse,:);
+            end
+
+            %magnitude-squared coherence of each pair, mean over the band's freqs, then the median over pairs
+            for k = 1:3
+                coh = zeros(size(prs{k},1),2); % [pairs x bands]
+                for i = 1:size(prs{k},1)
+                    Ja = J(:,:,prs{k}(i,1));
+                    Jb = J(:,:,prs{k}(i,2));
+                    cxy = abs(sum(Ja.*conj(Jb),2)).^2./(sum(abs(Ja).^2,2).*sum(abs(Jb).^2,2)); % [freqs x 1] 0-1
+                    coh(i,:) = [mean(cxy(infq(1,fuse))) mean(cxy(infq(2,fuse)))];
+                end
+                for b = 1:2
+                    evFeat{prb}.(coh_names{k,b})(ev) = median(coh(:,b)); %NaN if there isn't a single neighbor to pair with
+                end
+            end
+
+            %how do the lower and upper band's envelopes relate on each participating channel?
+            chp = find(ok);
+            brel = nan(numel(chp),4); % [channels x (r, r shifted, best lag, r at the best lag)]
+            wl = max(w(1),1 + env_max_lag_ms):min(w(end),nms - env_max_lag_ms); %leaves room to shift
+            for i = 1:numel(chp)
+                x = double(benv{1}(chans(chp(i)),w))';
+                y = double(benv{2}(chans(chp(i)),w))';
+                brel(i,1) = corr(x,y);
+                brel(i,2) = corr(x,circshift(y,floor(numel(y)/2))); %upper band shifted by half the event, wraps around
+                x = double(benv{1}(chans(chp(i)),wl)); %lower band stays put, upper gets shifted, so positive = upper later
+                y = double(benv{2}(chans(chp(i)),wl(1) - env_max_lag_ms:wl(end) + env_max_lag_ms));
+                nx = numel(x);
+                r = conv(y,flip(x - mean(x)),'valid')./(nx*std(x,1)*movstd(y,[0 nx-1],1,'Endpoints','discard')); % [1 x lags] same as for the shanks
+                [brel(i,4),im] = max(r);
+                brel(i,3) = im - 1 - env_max_lag_ms;
+            end
+            evFeat{prb}.band_env_r(ev) = median(brel(:,1));
+            evFeat{prb}.band_env_r_shift(ev) = median(brel(:,2));
+            evFeat{prb}.band_env_lag_ms(ev) = median(brel(:,3));
+            evFeat{prb}.band_env_lag_r(ev) = median(brel(:,4));
+
+            %and when does each band's extra power (above quiet) sit in the event?
+            for b = 1:2
+                tr = mean(max(double(benv{b}(chans(ok),w)) - benv_quiet(chans(ok),b),0),1); % [1 x ms in event] uV
+                evFeat{prb}.(tc_names{b})(ev) = sum(tr.*(0:numel(tr)-1))/sum(tr)/(numel(tr)-1); %same as t_centroid
             end
 
             %max amplitude and RMS of the normalized bandpassed signal over the combined event, each channel
@@ -878,8 +1067,8 @@ for file = 1:nfiles
                 pr(oth) = cand(ib);
 
                 %each probe's envelope = mean z of its participating channels, over the union of both events + room to shift
-                x1 = max(ceil(min(ev_on{prb}(ev),ev_on{oth}(cand(ib)))), 1 + xc_max_lag_ms);
-                x2 = min(floor(max(ev_off{prb}(ev),ev_off{oth}(cand(ib)))), nms - xc_max_lag_ms);
+                x1 = max(min(ev_on{prb}(ev),ev_on{oth}(cand(ib))), 1 + xc_max_lag_ms);
+                x2 = min(max(ev_off{prb}(ev),ev_off{oth}(cand(ib))), nms - xc_max_lag_ms);
                 chV = layout.chans{v1_prb}(isnan(chFeat{v1_prb}.on(pr(v1_prb),:)) == false);
                 chS = layout.chans{s1_prb}(isnan(chFeat{s1_prb}.on(pr(s1_prb),:)) == false);
                 x = mean(double(z(chS,x1:x2)),1); %S1 stays put, V1 gets shifted, so positive = V1 later
@@ -962,7 +1151,7 @@ for file = 1:nfiles
                     act(c) = any(find(d == -1) - find(d == 1) >= min_run_ms);
                 end
 
-                %biggest positive to negative peak difference of each channel in the window (same as feature 8)
+                %biggest positive to negative peak difference of each channel in the window (same as peak_z of the events)
                 amp = nan(1,numel(chV));
                 for c = 1:numel(chV)
                     x = double(filtn(chV(c),idx));
@@ -970,7 +1159,7 @@ for file = 1:nfiles
                     amp(c) = max([NaN abs(diff(x(tp)))]);
                 end
 
-                %amplitude and participation, like features 5-9 but over the window
+                %amplitude and participation, like the event table's but over the window (frac_ch out of every usable contact)
                 %feat(s,1,wdw) = max(zw(:)); %peak_z  <- replaced: envelope peak, now the positive to negative peak difference
                 feat(s,1,wdw) = max(amp); %peak_z
                 feat(s,2,wdw) = sum(sqrt(mean(double(filtn(chV(act),idx)).^2,2))); %rms_sum, 0 if no channel is active
@@ -1001,7 +1190,7 @@ for file = 1:nfiles
         splitPsd{file} = psdw;
         clear zw feat psdw
     end
-    clear z filtn lfp pxx
+    clear z filtn lfp lfpn benv pxx J
 
     %MUA: threshold crossings of the 300-6000 Hz signal, then each event's rate as a z against quiet baseline bins
     if MUA == 1
@@ -1095,6 +1284,8 @@ fprintf('of which event vs quiet band power: %.2f seconds\n', sum(quiet_time_s))
 %% Data PreProcessing: Event features
 %one struct of [events x 1] columns per probe, turned into a table at the end
 ef = cell(1,nprb);
+init_ch = cell(1,nprb); %{probe} [events x channels] true = this channel started at the exact ms of the event onset
+layout.n_active = zeros(1,nprb); %channels of each probe that took part in at least one event, over all recordings (frac_ch counts out of these)
 pow_names = cell(1,nband); %column name of each band, e.g. bandpow_4_8 (event vs quiet)
 share_names = cell(1,nband); %and bandshare_4_8 (share of the total power)
 for b = 1:nband
@@ -1105,8 +1296,9 @@ for prb = 1:nprb
     nev = nev_prb(prb);
     F = chFeat{prb};
     shank = layout.shank{prb};
-    row = layout.row{prb};
     depth = layout.depth_mm{prb};
+    layout.n_active(prb) = sum(any(isnan(F.on) == false,1));
+    init_ch{prb} = F.on == ev_on{prb}; %onsets are whole ms, so this is exact. NaN never equals anything
 
     %reshape so a probe with no events (oshkosh leaves those as []) still gives proper empty columns
     ts = reshape(oscillations.prbEvent_timestamps{prb},[],2);
@@ -1120,12 +1312,13 @@ for prb = 1:nprb
     E.offset_ms = ev_off{prb};
     E.dur_ms = ev_off{prb} - ev_on{prb};
     E.iei_ms = nan(nev,1);
-    E.rise_ms = nan(nev,1);
-    E.decay_ms = nan(nev,1);
-    E.rise_med_ms = nan(nev,1);
-    E.decay_med_ms = nan(nev,1);
-    E.t_centroid = nan(nev,1);
-    E.t_crest = nan(nev,1);
+    %timing and shape, collective activity, coherence and band relationships, already per event
+    for f = 1:numel(loop_feats)
+        E.(loop_feats{f}) = evFeat{prb}.(loop_feats{f});
+    end
+    for k = 1:3
+        E.(['fallback_' coh_kinds{k}]) = evFeat{prb}.(['fallback_' coh_kinds{k}]);
+    end
     E.n_ch = zeros(nev,1);
     E.frac_ch = zeros(nev,1);
     E.n_shanks = zeros(nev,1);
@@ -1149,15 +1342,20 @@ for prb = 1:nprb
     E.shank_lag_ms = shank_lag{prb}; % [events x shanks]
     E.shank_xc_r = shank_r{prb}; % [events x shanks]
     E.shank_xc_r_med = nan(nev,1);
+    E.single_shank = false(nev,1);
     E.n_xc_shanks = sum(shank_r{prb} >= xc_min_r,2); %the reference (r = 1) counts too
     E.shank_lag_range_ms = nan(nev,1);
+    E.shank_onset_range_ms = nan(nev,1);
+    E.recruit_speed_mm_ms = nan(nev,1);
+    E.n_added_shanks = nan(nev,1);
+    E.added_lag_ms = nan(nev,layout.nshank(prb)); % [events x shanks]
+    E.speed_tie = false(nev,1);
     E.curvature = nan(nev,1);
-    E.velocity_mm_ms = nan(nev,1);
     E.velocity_r2 = nan(nev,1);
     E.earliest_interior = nan(nev,1);
     E.n_init_shanks = nan(nev,1);
+    E.init_ch_depth_mm = nan(nev,1);
     E.last_shank = nan(nev,1);
-    E.source_depth_mm = nan(nev,1);
     E.other_overlap = nan(nev,1); %filled in the cross-probe section
     E.probe_lag_ms = probe_lag{prb};
     E.probe_lag_r = probe_r{prb};
@@ -1176,7 +1374,7 @@ for prb = 1:nprb
             continue
         end
 
-        %1-2 timing: inter-event interval from the previous event in the same recording
+        %inter-event interval from the previous event in the same recording
         prev = find(E.file == E.file(ev) & E.onset_ms < E.onset_ms(ev));
         if isempty(prev) == true
             E.iei_ms(ev) = E.onset_ms(ev) - 1; %first event: from the recording start (ms 1)
@@ -1185,31 +1383,19 @@ for prb = 1:nprb
             E.iei_ms(ev) = E.onset_ms(ev) - E.offset_ms(prev(ip));
         end
 
-        %8 max amplitude: biggest positive to negative peak difference on any taking-part channel
+        %max amplitude: biggest positive to negative peak difference on any taking-part channel
+        %E.peak_z(ev) = max(F.pk(ev,ok)); %peak normalized amplitude  <- replaced: envelope peak, now the peak difference
         E.peak_z(ev) = max(F.amp(ev,ok));
 
-        %3-4 rise and decay: on the channel with the largest envelope, and the median over channels
-        pkrow = F.pk(ev,:);
-        pkrow(ok == false) = -inf;
-        %[E.peak_z(ev),ipk] = max(pkrow); %8 peak normalized amplitude  <- replaced: envelope peak, now the peak difference above
-        [~,ipk] = max(pkrow);
-        E.rise_ms(ev) = F.rise(ev,ipk);
-        E.decay_ms(ev) = F.decay(ev,ipk);
-        E.rise_med_ms(ev) = median(F.rise(ev,ok),'omitnan');
-        E.decay_med_ms(ev) = median(F.decay(ev,ok),'omitnan');
-
-        %temporal shape: median over channels
-        E.t_centroid(ev) = median(F.t_centroid(ev,ok));
-        E.t_crest(ev) = median(F.t_crest(ev,ok));
-
-        %5-7 participation and footprint
+        %participation and footprint
         E.n_ch(ev) = sum(ok);
-        E.frac_ch(ev) = sum(ok)/layout.usable(prb);
+        %E.frac_ch(ev) = sum(ok)/layout.usable(prb);  <- replaced: channels that never join any event made every fraction too small
+        E.frac_ch(ev) = sum(ok)/layout.n_active(prb);
         shks = unique(shank(ok)); %participating shanks, low to high
         nsh = numel(shks);
         E.n_shanks(ev) = nsh;
         E.foot_shank_mm(ev) = (max(shank(ok)) - min(shank(ok)))*shank_pitch;
-        E.foot_depth_mm(ev) = (max(row(ok)) - min(row(ok)))*depth_pitch;
+        E.foot_depth_mm(ev) = max(depth(ok)) - min(depth(ok)); %depth from the first kept channel of each shank, not the ProbeMaps row
 
         %where the event sits on the probe and how focal it is, each channel weighted by its envelope peak
         pk = F.pk(ev,ok); % [1 x taking-part channels] robust z
@@ -1217,10 +1403,10 @@ for prb = 1:nprb
         E.depth_centroid_mm(ev) = sum(pk.*depth(ok))/sum(pk);
         E.spatial_crest(ev) = max(pk)/sqrt(mean(pk.^2)); %1 = the same on every channel (or only 1 channel), higher = one hotspot
 
-        %9 RMS sum
+        %RMS sum
         E.rms_sum(ev) = sum(F.rms(ev,ok));
 
-        %10-11 spectral: peak of the event / quiet spectrum, half-max width of the power above quiet
+        %spectral: peak of the event / quiet spectrum, half-max width of the power above quiet
         %the 1/f fit to the event's own spectrum is replaced: a strong rhythm bends that line and hides part of itself
         %Pw = psdEv{prb}(ev,:)';
         %pf = polyfit(log10(psd_f(specfit)),log10(Pw(specfit)),1);
@@ -1256,7 +1442,7 @@ for prb = 1:nprb
             E.hm_width_oct(ev) = log2(fu/fl); %NaN if a side never dropped below half inside spec_range
         end
 
-        %17 last active shank: latest z_thr offset, over every participating shank
+        %last active shank: latest z_thr offset, over every participating shank
         Toff = zeros(nsh,1);
         for s = 1:nsh
             Toff(s) = max(F.off(ev,ok & shank == shks(s)));
@@ -1264,56 +1450,44 @@ for prb = 1:nprb
         [~,il] = max(Toff);
         E.last_shank(ev) = shks(il);
 
-        %12 shank onsets (z_thr crossings), only for the initiating shanks and the source depth
-        Ton = zeros(1,nsh); %onset of each participating shank, ms
-        for s = 1:nsh
-            Ton(s) = min(F.on(ev,ok & shank == shks(s)));
+        %shank onsets = earliest channel onset on each shank
+        Ton = nan(1,layout.nshank(prb)); % [1 x shanks] ms, NaN = shank not taking part
+        for s = shks
+            Ton(s) = min(F.on(ev,ok & shank == s));
         end
-        E.shank_onset_ms(ev,shks) = Ton;
-        [T0,ie] = min(Ton);
+        E.shank_onset_ms(ev,:) = Ton;
+        E.shank_onset_range_ms(ev) = max(Ton) - min(Ton); %0 with 1 shank
 
-        %16 initiating shanks
-        E.n_init_shanks(ev) = sum(Ton - T0 <= init_tol_ms);
-
-        %18 laminar source depth: earliest contacts on the earliest shank, weighted by their peak z
-        src = ok & shank == shks(ie) & F.on(ev,:) - T0 <= init_tol_ms;
-        E.source_depth_mm(ev) = sum(F.pk(ev,src).*depth(src))/sum(F.pk(ev,src));
+        %where did it start? shanks within initial_window_ms, and the depth of the channels at the exact onset ms
+        E.n_init_shanks(ev) = sum(Ton - min(Ton) <= initial_window_ms);
+        E.init_ch_depth_mm(ev) = mean(depth(init_ch{prb}(ev,:)));
 
         %how alike the shanks' envelopes are: median r of every participating shank but the reference (its 1 would inflate it), low ones included
-        others = shks(shks ~= xc_ref{prb}(ev));
-        E.shank_xc_r_med(ev) = median(E.shank_xc_r(ev,others)); %NaN with 1 shank
-
-        %timing between shanks: cross-correlation lags, only of the shanks that correlate well enough (the reference always does)
-        pshks = find(E.shank_xc_r(ev,:) >= xc_min_r); %passing shanks, low to high
-        npsh = numel(pshks);
-        T = E.shank_lag_ms(ev,pshks)'; %ms after the reference shank
-        X = (pshks(:)-1)*shank_pitch; %shank position, mm
-        E.shank_lag_range_ms(ev) = max(T) - min(T); %0 with 1 shank
-
-        %13-14 curvature and velocity. 1 shank or near-simultaneous lags: all 0. 2 shanks: curvature 0, velocity = slope
-        if npsh == 1 || max(T) - min(T) < curv_min_range_ms
-            E.curvature(ev) = 0;
-            E.velocity_mm_ms(ev) = 0;
-            E.velocity_r2(ev) = 0;
+        if nsh == 1
+            E.shank_xc_r_med(ev) = 0; %nothing to correlate with
+            E.single_shank(ev) = true;
         else
-            pv = polyfit(T,X,1); %X = a + v*T, so v is mm/ms, positive = toward higher shanks
-            E.velocity_mm_ms(ev) = pv(1);
-            E.velocity_r2(ev) = 1 - sum((X - polyval(pv,T)).^2)/sum((X - mean(X)).^2);
-            if npsh == 2
-                E.curvature(ev) = 0;
-            else
-                pc = polyfit(X,T,2); %T = p2*X^2 + p1*X + p0
-                E.curvature(ev) = pc(1)*(max(X) - min(X))^2/max(max(T) - min(T),1);
-            end
+            others = shks(shks ~= xc_ref{prb}(ev));
+            E.shank_xc_r_med(ev) = median(E.shank_xc_r(ev,others));
         end
 
-        %15 earliest shank interior, and latest for the converging label. Lags are whole ms, so shanks can tie:
-        %interior only if neither the first nor the last passing shank shares the earliest (latest) lag
+        %spread of the cross-correlation lags, only of the shanks that correlate well enough (the reference always does)
+        pshks = E.shank_xc_r(ev,:) >= xc_min_r;
+        E.shank_lag_range_ms(ev) = max(E.shank_lag_ms(ev,pshks)) - min(E.shank_lag_ms(ev,pshks)); %0 with 1 shank
+
+        %how it travels along the shanks: recruitment speed, curvature and R^2 from the shank onsets (used to be fits to the cross-correlation lags)
+        [E.recruit_speed_mm_ms(ev), E.curvature(ev), E.velocity_r2(ev), E.added_lag_ms(ev,:), E.speed_tie(ev)] = ...
+            oscillation_shankTravel_funct(Ton, initial_window_ms, shank_pitch); %the null of OscillationEvents_Classification uses the same function
+        E.n_added_shanks(ev) = nsh - E.n_init_shanks(ev);
+
+        %earliest shank interior, and latest for the converging label. Onsets are whole ms, so shanks can tie:
+        %interior only if neither the first nor the last participating shank shares the earliest (latest) onset
+        T = Ton(shks);
         E.earliest_interior(ev) = double(T(1) > min(T) && T(end) > min(T));
         latest_interior = T(1) < max(T) && T(end) < max(T);
 
         %propagation label, only with enough shanks
-        if npsh < min_shanks_label
+        if nsh < min_shanks_label
             E.prop_label(ev) = "too few shanks";
         elseif abs(E.curvature(ev)) <= curv_lin_max && E.velocity_r2(ev) >= r2_lin_min
             E.prop_label(ev) = "linear";
@@ -1349,11 +1523,11 @@ if v1_prb <= nprb && s1_prb <= nprb && v1_prb ~= s1_prb
             cand = find(O.file == E.file(ev) & isnan(O.onset_ms) == false);
             ov = min(O.offset_ms(cand),E.offset_ms(ev)) - max(O.onset_ms(cand),E.onset_ms(ev)); %overlap of each, ms (negative = none)
 
-            %19 fraction of this event covered by the other probe's events (merge them first so nothing counts twice)
+            %fraction of this event covered by the other probe's events (merge them first so nothing counts twice)
             seg = [max(O.onset_ms(cand(ov > 0)),E.onset_ms(ev)) min(O.offset_ms(cand(ov > 0)),E.offset_ms(ev))];
-            seg = sortrows(seg,1);
             covered = 0;
             if isempty(seg) == false
+                seg = sortrows(seg,1); %in here, because sortrows fails on the empty seg of a recording where the other probe has 1 event and it doesn't overlap
                 cur = seg(1,:);
                 for r = 2:size(seg,1)
                     if seg(r,1) <= cur(2)
@@ -1367,7 +1541,7 @@ if v1_prb <= nprb && s1_prb <= nprb && v1_prb ~= s1_prb
             end
             E.other_overlap(ev) = covered/E.dur_ms(ev);
 
-            %20 the other probe's event with the most overlap (matched in the recording loop, where probe_lag_ms was measured)
+            %the other probe's event with the most overlap (matched in the recording loop, where probe_lag_ms was measured)
             ib = pair_row{prb}(ev);
             if isnan(ib) == false
                 %difference of the z_thr onsets, for comparison, always V1 - S1
@@ -1388,8 +1562,33 @@ if v1_prb <= nprb && s1_prb <= nprb && v1_prb ~= s1_prb
 end
 
 
+%% Data PreProcessing: Initiating channels and direction bias
+%initReport: how often does each channel start an event? one row per probe, recording (file 0 = all of them) and channel.
+%channels that start at the same ms all count, so the percents of a probe can add up to more than 100
+initReport = table();
+dirBias = table(); %do new shanks get added toward higher (positive speed) or lower shanks? one row per probe and recording
+for prb = 1:nprb
+    E = ef{prb};
+    crossed = isnan(E.onset_ms) == false; %events without a crossing have no initiating channel
+    nch = layout.usable(prb);
+    for file = 0:nfiles
+        sel = crossed & (E.file == file | file == 0);
+        n_start = sum(init_ch{prb}(sel,:),1)';
+        initReport = [initReport; table(probes(prb)*ones(nch,1),file*ones(nch,1),oscillations.chanals(layout.chans{prb}(:)), ...
+            layout.shank{prb}(:),layout.row{prb}(:),layout.depth_mm{prb}(:),n_start,100*n_start/sum(sel), ...
+            'VariableNames',{'probe','file','channel','shank','row','depth_mm','n_initiated','pct_initiated'})]; %#ok<AGROW>
+
+        n_pos = sum(E.recruit_speed_mm_ms(sel) > 0);
+        n_neg = sum(E.recruit_speed_mm_ms(sel) < 0);
+        n_zero = sum(E.recruit_speed_mm_ms(sel) == 0);
+        dirBias = [dirBias; table(probes(prb),file,n_pos,n_neg,n_zero,(n_pos - n_neg)/(n_pos + n_neg), ...
+            'VariableNames',{'probe','file','n_pos','n_neg','n_zero','bias'})]; %#ok<AGROW>
+    end
+end
+
+
 %% Data PreProcessing: Stim split features (V1)
-%the window spectra still get a 1/f fit to themselves (features 10-11 now compare with quiet periods instead), then every split becomes one table row
+%the window spectra still get a 1/f fit to themselves (the event table's peak_hz and hm_width_oct now compare with quiet periods instead), then every split becomes one table row
 sp = vertcat(splitRows{:}); % [splits x 9 + 2*nwf]
 psd_sp = cat(1,splitPsd{:}); % [splits x freqs x 2 (pre, post)]
 nsp = size(sp,1);
@@ -1483,7 +1682,15 @@ featureReport = table(probes(:), nev_prb(:), zeros(nprb,1), zeros(nprb,1), n_noc
     'VariableNames', {'probe','n_events','n_no_crossing','n_too_few_shanks','n_ch_no_crossing','n_mua_mad0','n_spec_width_nan','n_near_simul'});
 for prb = 1:nprb
     E = ef{prb};
-    featureReport.n_near_simul(prb) = sum(E.n_xc_shanks >= 2 & E.shank_lag_range_ms < curv_min_range_ms);
+    featureReport.n_near_simul(prb) = sum(E.n_shanks >= 2 & E.shank_onset_range_ms <= initial_window_ms);
+    featureReport.n_active_ch(prb) = layout.n_active(prb);
+    featureReport.n_speed_0(prb) = sum(E.recruit_speed_mm_ms == 0);
+    featureReport.n_speed_tie(prb) = sum(E.speed_tie);
+    featureReport.n_curvature_0(prb) = sum(E.curvature == 0);
+    featureReport.n_single_shank(prb) = sum(E.single_shank);
+    featureReport.n_fallback_within(prb) = sum(E.fallback_within);
+    featureReport.n_fallback_between(prb) = sum(E.fallback_between);
+    featureReport.n_no_pairs(prb) = sum(E.n_pairs_within == 0 | E.n_pairs_between == 0);
     featureReport.n_no_crossing(prb) = sum(isnan(E.onset_ms));
     featureReport.n_too_few_shanks(prb) = sum(E.prop_label == "too few shanks");
     featureReport.n_spec_width_nan(prb) = sum(isnan(E.hm_width_oct) & isnan(E.onset_ms) == false);
@@ -1500,7 +1707,7 @@ row = 0;
 for prb = 1:nprb
     E = ef{prb};
     isref = (1:layout.nshank(prb)) == xc_ref{prb}; % [events x shanks] the reference shanks, left out of the r and lag counts
-    enough = E.n_xc_shanks >= max(min_shanks_label,2); %events whose lag range gets used
+    enough = E.n_shanks >= 3; %events with enough shanks for a curvature
     for file = 0:nfiles
         row = row + 1;
         xcReport.probe(row) = probes(prb);
@@ -1529,14 +1736,14 @@ for prb = 1:nprb
         xcReport.n_pairs_at_limit(row) = sum(abs(E.probe_lag_ms(sel)) == xc_max_lag_ms);
         xcReport.n_pairs_low_r(row) = sum(rr < xc_min_r);
 
-        %how spread out are the shank lags, and what would each cutoff set to 0?
-        rg = E.shank_lag_range_ms(enough & sel); % [events x 1] ms
+        %how spread out are the shank onsets, and what would each initial_window_ms set to 0?
+        rg = E.shank_onset_range_ms(enough & sel); % [events x 1] ms
         xcReport.n_events(row) = numel(rg);
-        xcReport.n_set_to_0(row) = sum(rg < curv_min_range_ms);
+        xcReport.n_set_to_0(row) = sum(rg <= initial_window_ms);
         if isempty(rg) == false
-            xcReport.frac_set_to_0(row) = mean(rg < curv_min_range_ms);
+            xcReport.frac_set_to_0(row) = mean(rg <= initial_window_ms);
             xcReport.range_pct_ms(row,:) = prctile(rg,range_pcts);
-            xcReport.frac_below_cut(row,:) = mean(rg < range_cuts,1);
+            xcReport.frac_below_cut(row,:) = mean(rg <= range_cuts,1);
         end
     end
 end
@@ -1544,7 +1751,7 @@ end
 if savefeatures == 1
     disp('Features: Saving feature tables')
     settings = struct('fq_range',fq_range,'probes',probes,'z_thr',z_thr,'chan_pad_ms',chan_pad_ms,'min_run_ms',min_run_ms,'walk_ms',walk_ms, ...
-        'shank_pitch',shank_pitch,'depth_pitch',depth_pitch,'init_tol_ms',init_tol_ms,'pre_pad_ms',pre_pad_ms, ...
+        'shank_pitch',shank_pitch,'depth_pitch',depth_pitch,'initial_window_ms',initial_window_ms,'pre_pad_ms',pre_pad_ms, ...
         'spec_range',spec_range,'line_excl',line_excl,'welch_ms',welch_ms,'MUA',MUA,'mua_band',mua_band, ...
         'MUAthresh',MUAthresh,'mua_base_ms',mua_base_ms,'stim_reach',stim_reach,'v1_prb',v1_prb,'s1_prb',s1_prb, ...
         'min_shanks_label',min_shanks_label,'curv_lin_max',curv_lin_max,'r2_lin_min',r2_lin_min);
@@ -1554,32 +1761,59 @@ if savefeatures == 1
     settings.split_conds = split_conds; %stim split settings
     settings.ttx_tag = ttx_tag;
     settings.split_win_ms = split_win_ms;
-    settings.curv_min_range_ms = curv_min_range_ms; %OscillationEvents_Classification uses this one for its null
     settings.xc_max_lag_ms = xc_max_lag_ms;
     settings.xc_pad_ms = xc_pad_ms;
-    settings.xc_min_r = xc_min_r; %also used by OscillationEvents_Classification
+    settings.xc_min_r = xc_min_r;
+    settings.coh_bands = coh_bands;
+    settings.coh_nw = coh_nw;
+    settings.coh_ntap = coh_ntap;
+    settings.env_max_lag_ms = env_max_lag_ms;
     settings.range_cuts = range_cuts;
     settings.range_pcts = range_pcts;
     settings.pow_bands = pow_bands;
     fname = sprintf([animal '-EventFeatures']);
     save([out_dir '\' fname], 'eventFeatures','chFeat','psdEv','psdRel','quietPsd','quietPow','psd_f','layout','oscillations','fileReport','featureReport', ...
-        'xcReport','stimSplit','splitReport','settings','-v7.3');
+        'xcReport','stimSplit','splitReport','init_ch','initReport','dirBias','settings','-v7.3');
     for prb = 1:nprb
-        writetable(eventFeatures{prb},[out_dir '\' fname '-probe' num2str(probes(prb)) '.csv']); %shank_onset_ms, shank_lag_ms and shank_xc_r split into one column per shank
+        writetable(eventFeatures{prb},[out_dir '\' fname '-probe' num2str(probes(prb)) '.csv']); %shank_onset_ms, shank_lag_ms, shank_xc_r and added_lag_ms split into one column per shank
     end
     writetable(stimSplit,[out_dir '\' animal '-StimSplit-V1.csv']);
     disp('saved')
 end
 
 
-%% Data Visualization: Shank correlations and lag ranges, to choose xc_min_r and curv_min_range_ms
-%top: r of every shank with its reference. middle: how many events have each lag range (all recordings).
-%bottom: fraction of events a range cutoff would set to 0, one line per recording. Same events as xcReport
+%% Data Visualization: Where do events start? (percent of events each channel initiates)
+%one map per probe, all recordings together. Channels tied for the event onset all count, grey = no kept channel at that depth
+figure()
+for prb = 1:nprb
+    pct = nan(size(ProbeInfo.ProbeMaps{probes(prb)})); % [depths x shanks] percent of events, row 1 = the first kept channel of each shank
+    pct(sub2ind(size(pct),round(layout.depth_mm{prb}/depth_pitch) + 1,layout.shank{prb})) = initReport.pct_initiated(initReport.probe == probes(prb) & initReport.file == 0);
+    subplot(1,nprb,prb)
+    h = imagesc(pct);
+    set(h,'AlphaData',isnan(pct) == false)
+    set(gca,'Color',[0.6 0.6 0.6])
+    clim([0 max([max(pct,[],'all') 1])]) %max skips NaN
+    cb = colorbar;
+    cb.Label.String = '% of events';
+    axis square
+    xticks(1:size(pct,2))
+    yticks(1:size(pct,1))
+    yticklabels((0:size(pct,1)-1)*depth_pitch*1000)
+    xlabel('shank')
+    ylabel('um below the first kept channel')
+    title(['probe ' num2str(probes(prb)) ', ' num2str(sum(isnan(ef{prb}.onset_ms) == false)) ' events'])
+end
+sgtitle([animal ' initiating channels'])
+
+
+%% Data Visualization: Shank correlations and onset ranges, to choose xc_min_r and initial_window_ms
+%top: r of every shank with its reference. middle: how many events have each shank onset range (latest - earliest, all recordings).
+%bottom: fraction of events an initial_window_ms would set curvature and speed to 0 for, one line per recording. Same events as xcReport
 figure()
 for prb = 1:nprb
     E = ef{prb};
     isref = (1:layout.nshank(prb)) == xc_ref{prb};
-    enough = E.n_xc_shanks >= max(min_shanks_label,2);
+    enough = E.n_shanks >= 3;
 
     subplot(3,nprb,prb)
     histogram(E.shank_xc_r(isnan(E.shank_xc_r) == false & isref == false),-1:0.05:1)
@@ -1590,32 +1824,32 @@ for prb = 1:nprb
     title(['probe ' num2str(probes(prb))])
 
     subplot(3,nprb,nprb+prb)
-    histogram(E.shank_lag_range_ms(enough),-0.5:1:100.5) %1 ms bins, ranges over 100 ms are off the plot
-    xline(curv_min_range_ms - 0.5,'r','LineWidth',2) %lags are whole ms, so everything left of the line is under the cutoff
-    xlim([-0.5 100.5])
-    xlabel('shank lag range (ms)')
+    histogram(E.shank_onset_range_ms(enough),0:25:3000) %25 ms bins, ranges over 3 s are off the plot
+    xline(initial_window_ms,'r','LineWidth',2)
+    xlim([0 3000])
+    xlabel('shank onset range (ms)')
     ylabel('events')
-    title([num2str(sum(E.shank_lag_range_ms(enough) > 100)) ' events over 100 ms'])
+    title([num2str(sum(E.shank_onset_range_ms(enough) > 3000)) ' events over 3 s'])
 
     subplot(3,nprb,2*nprb+prb)
     hold on
     leg = {};
     for file = 1:nfiles
-        rg = E.shank_lag_range_ms(enough & E.file == file);
+        rg = E.shank_onset_range_ms(enough & E.file == file);
         if isempty(rg) == false
-            plot(0:100,mean(rg < 0:100,1))
+            plot(0:3000,mean(rg <= 0:3000,1))
             leg{end+1} = strrep(file_condition{file},'_','\_'); %#ok<SAGROW>
         end
     end
-    xline(curv_min_range_ms,'r','LineWidth',2)
+    xline(initial_window_ms,'r','LineWidth',2)
     hold off
-    xlim([0 100])
+    xlim([0 3000])
     ylim([0 1])
-    xlabel('cutoff (ms)')
-    ylabel('fraction of events below it')
+    xlabel('window (ms)')
+    ylabel('fraction of events inside it')
     legend(leg,'Location','southeast')
 end
-sgtitle([animal ' shank cross-correlation, red = xc\_min\_r / curv\_min\_range\_ms'])
+sgtitle([animal ' shank correlations and onset ranges, red = xc\_min\_r / initial\_window\_ms'])
 
 
 %% Post-run report
@@ -1625,20 +1859,24 @@ disp(featureReport)
 disp('n_no_crossing = events where no channel''s envelope crossed z_thr (all NaN). n_ch_no_crossing = oshkosh channels left out for the same reason.')
 disp('n_mua_mad0 = event x channel MUA z''s dropped because that channel''s baseline MAD was 0 (too quiet). n_spec_width_nan = half-max not reached inside spec_range.')
 disp(['n_quiet_bins = ' num2str(welch_ms) ' ms bins outside events and stims, what bandpow, peak_hz and hm_width_oct get compared with (few bins = a shaky comparison). quiet_time_s = how long that took.'])
-disp('n_near_simul = events with 2+ passing shanks and a lag range under curv_min_range_ms.')
+disp(['n_near_simul = events with 2+ shanks that all start within ' num2str(initial_window_ms) ' ms (speed and curvature 0). n_active_ch = channels in at least one event, what frac_ch counts out of.'])
+disp('n_fallback_within / between = events without a single participating pair, so their coherence uses neighbors that don''t take part. n_no_pairs = not even a neighbor (coherence NaN).')
+disp('---------- Direction of shank recruitment ----------')
+disp(dirBias)
+disp('bias = (n_pos - n_neg)/(n_pos + n_neg), 1 = always toward higher shanks. n_zero = no shank added after the initiating ones. File 0 = all recordings.')
 disp('---------- Envelope cross-correlation ----------')
 disp(xcReport(:,1:9))
-disp(['n_lags = shanks compared with their reference shank, n_at_limit = best lag at +/-' num2str(xc_max_lag_ms) ' ms, n_low_r = r under xc_min_r (' num2str(xc_min_r) ', not used for velocity, curvature or labels).'])
+disp(['n_lags = shanks compared with their reference shank, n_at_limit = best lag at +/-' num2str(xc_max_lag_ms) ' ms, n_low_r = r under xc_min_r (' num2str(xc_min_r) ', left out of n_xc_shanks and shank_lag_range_ms).'])
 disp('n_pairs = events matched with the other probe, and the same counts for their V1 - S1 lag. File 0 = all recordings.')
 disp(xcReport(:,[1:3 10:12]))
-disp(['n_set_to_0 = events with a lag range under curv_min_range_ms (' num2str(curv_min_range_ms) ' ms), out of n_events with ' num2str(min_shanks_label) '+ passing shanks.'])
+disp(['n_set_to_0 = events whose shanks all start within initial_window_ms (' num2str(initial_window_ms) ' ms), out of n_events with 3+ participating shanks.'])
 %the wide columns print as "1x7 double" inside a table, so they get split up here
 disp('Percentiles of the shank r''s, one row per row above:')
 disp(array2table(xcReport.r_pct,'VariableNames',cellstr("pct_" + range_pcts)))
-disp('Percentiles of the lag range (ms), one row per row above:')
+disp('Percentiles of the shank onset range (ms), one row per row above:')
 disp(array2table(xcReport.range_pct_ms,'VariableNames',cellstr("pct_" + range_pcts)))
-disp('Fraction of events each range cutoff would set to 0, one row per row above:')
-disp(array2table(xcReport.frac_below_cut,'VariableNames',cellstr("under_" + range_cuts + "ms")))
+disp('Fraction of events each initial_window_ms would set to 0, one row per row above:')
+disp(array2table(xcReport.frac_below_cut,'VariableNames',cellstr("within_" + range_cuts + "ms")))
 disp('---------- Stim split (V1) ----------')
 disp(splitReport)
 disp('n_stim_splits = V1 events with a stim between their onset and offset. n_fake_splits = non-stim V1 events split at the same t_in (one per real split they lasted past).')
