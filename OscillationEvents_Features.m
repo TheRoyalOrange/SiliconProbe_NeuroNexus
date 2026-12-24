@@ -45,17 +45,16 @@
 %     spectral: every channel's event spectrum is compared with its own quiet
 %       periods in the same recording (no 1/f fit), then the median over channels.
 %       Peak frequency* (biggest event / quiet ratio) and half-max width
-%       (octaves) of the power above quiet. Power of each pow_bands band, two ways:
+%       (octaves) of the power above quiet. Power of each pow_bands band:
 %       bandpow (* for 4-8, 55-80, 8-20 and 25-45 Hz) = log10(event / quiet), keeps
-%       event size in, and bandshare =
-%       part of the event's own total power (0-1), leaves event size out
+%       event size in
 %     travel along the shanks (oscillation_shankTravel_funct, from the shank
-%       onsets): recruitment speed (signed, mm/ms), curvature*, R^2. Plus how alike
+%       onsets): recruitment speed (signed, mm/ms), curvature, R^2. Plus how alike
 %       the shanks' envelopes are* (median r, 0 with 1 shank)
 %     coherence* of the notched LFP in each of coh_bands: multitaper
 %       magnitude-squared coherence over the event window, median over channel pairs.
-%       within = same shank 200 um apart, between = same depth on the next shank
-%       (200 um), within100 = same shank 100 um apart (saved only). Both channels have
+%       within100 = adjacent channels on the same shank, between = same depth on the next
+%       shank. No such channel = 0. Both channels have
 %       to take part. No such pair: every participating channel with its neighbors at
 %       that spacing, taking part or not (fallback flag). If that neighbor was
 %       removed, the next kept channel further along the same way
@@ -107,6 +106,8 @@
 %   MUA (0/1, default 0) - run the spike part (filters the 30 kHz data the
 %     first time, then uses the spike cache, see Outputs)
 %   savefeatures (0/1) - save the tables
+%   run_tag (string, default '') - added to the saved file names, so a run with other
+%     thresholds doesn't overwrite the normal one (see OscillationEvents_ThresholdCheck)
 %   detect (struct) - event detection settings passed to oshkosh_detect_funct
 %     (see its header): .rms_win_ms, .lo_mad, .pk_mad, .ch_merge_ms,
 %     .min_dur_ms, .edge_s, .prb_merge_ms, .ext_ms, .line_hz. Defaults = the values
@@ -131,8 +132,8 @@
 %   env_max_lag_ms (double, ms) - largest shift tested between the two bands' envelopes
 %   pow_bands (double, bands x 2, Hz) - band power bands, [from, to)
 %   pre_pad_ms (double, ms) - a stim this long before the onset still counts as during the event (default detect.ext_ms)
-%   spec_range (double, 1x2, Hz), line_excl (double, 1x2, Hz) - peak search and
-%     total power range (and the stim split's 1/f fit range), minus mains
+%   spec_range (double, 1x2, Hz), line_excl (double, 1x2, Hz) - peak search
+%     range (and the stim split's 1/f fit range), minus mains
 %   welch_ms (double, ms) - Welch window length, also the length of the quiet bins
 %   mua_band (double, 1x2, Hz), MUAthresh (double) - spike filter and MAD multiplier
 %   mua_base_ms (double, ms) - baseline bin length for the MUA z
@@ -175,8 +176,8 @@
 %     file, condition, event (oshkosh per-file index), osh_start, osh_stop (ms),
 %     onset_ms, offset_ms, dur_ms, iei_ms, t_centroid (0-1), t_crest (1 or more),
 %     rise_ms, decay_ms (NaN = 10% point not reached within walk_ms), coll_peak_z,
-%     coll_med_z (robust z, 0 or more), coh_<kind>_<from>_<to> (0-1, kind = within /
-%     between / within100, unrelated channels give about 1/coh_ntap), n_pairs_<kind>,
+%     coll_med_z (robust z, 0 or more), coh_<kind>_<from>_<to> (0-1, kind = within100 /
+%     between, 0 = no neighbor, unrelated channels give about 1/coh_ntap), n_pairs_<kind>,
 %     band_env_r, band_env_r_shift (upper band shifted by half the event),
 %     band_env_lag_ms (positive = upper band later), band_env_lag_r (all medians over
 %     channels), t_centroid_8_20, t_centroid_25_45 (0-1), fallback_<kind> (logical, no
@@ -186,8 +187,7 @@
 %     1 channel), peak_z (biggest positive to negative peak
 %     difference, robust SD units; was the envelope's peak z, name kept for the
 %     downstream scripts), rms_sum, peak_hz, hm_width_oct,
-%     bandpow_<from>_<to> (log10 of event / quiet band power, 1 = 10x quiet) and
-%     bandshare_<from>_<to> (band / total spec_range power, 0-1) for every pow_bands
+%     bandpow_<from>_<to> (log10 of event / quiet band power, 1 = 10x quiet) for every pow_bands
 %     row, shank_onset_ms ([events x shanks] ms, NaN = shank not taking part),
 %     shank_lag_ms ([events x shanks] ms
 %     after the reference shank, positive = later, reference = 0, NaN = shank not
@@ -248,8 +248,10 @@
 %   Saved (savefeatures = 1), in <save_directory>\OscillationEvents\<animal>\:
 %     <animal>-EventFeatures.mat (eventFeatures, chFeat, psdEv, psdRel, quietPsd, quietPow, psd_f, layout,
 %     oscillations, fileReport, featureReport, xcReport, stimSplit, splitReport, init_ch, initReport, dirBias, settings
-%     incl. .detect and the split settings), <animal>-EventFeatures-probe<N>.csv,
-%     one per probe, and <animal>-StimSplit-V1.csv
+%     incl. .detect, .run_tag and the split settings), <animal>-EventFeatures-probe<N>.csv,
+%     one per probe, and <animal>-StimSplit-V1.csv. With a run_tag:
+%     <animal>-EventFeatures<run_tag>.mat, <animal>-EventFeatures<run_tag>-probe<N>.csv
+%     and <animal>-StimSplit-V1<run_tag>.csv
 %   MUA spike cache (MUA = 1, always saved), same folder:
 %     <animal>-<condition>-MUAspikes.mat - spk (cell, channels x 1, each
 %     [spikes x 1] ms of every threshold crossing, rows like oscillations.chanals),
@@ -357,6 +359,11 @@ savefeatures = 1;
     % 0 = no, just keep them in the workspace
     % 1 = yes (.mat + one .csv per probe)
 
+%running it again with other thresholds? name the run here, so it doesn't overwrite the normal results
+run_tag = '';
+    % '' = the normal run, file names stay as they are
+    % e.g. '-detLow' = added to the file names (the list of runs is in OscillationEvents_ThresholdCheck)
+
 %%%Event detection (oshkosh_detect_funct)%%%
 %these decide which events exist. The values here are the ones oshkosh always used, except the two merge gaps (100 instead of 500 ms) and the 50 Hz notch (new)
 detect.rms_win_ms = 200; %ms, moving-RMS window of the envelope oshkosh detects on
@@ -400,10 +407,10 @@ env_max_lag_ms = 100; %ms, largest shift tested between the two bands' envelopes
 pre_pad_ms = detect.ext_ms; %ms, the pad oshkosh adds before each event (set a number to unlink them)
 
 %spectrum
-spec_range = [2 80]; %Hz, range of the peak search and the total power (and of the stim split's 1/f fit)
+spec_range = [2 80]; %Hz, range of the peak search (and of the stim split's 1/f fit)
 line_excl = [45 55]; %Hz, left out of all of those (50 Hz mains)
 welch_ms = 500; %ms, Welch window (shorter events use their whole length), and the length of the quiet bins
-pow_bands = [4 8; 8 13; 13 30; 30 45; 55 80; 8 20; 25 45]; %Hz, [from, up to but not including]. The five usual bands, then the two custom ones. Each band gets a bandpow_<from>_<to> and a bandshare_<from>_<to> column (new names also go in clust_feats and band_set of OscillationEvents_Classification, and in feat_list of OscillationEvents_FeatureCheck)
+pow_bands = [4 8; 8 13; 13 30; 30 45; 55 80; 8 20; 25 45]; %Hz, [from, up to but not including]. The five usual bands, then the two custom ones. Each band gets a bandpow_<from>_<to> column (new names also go in clust_feats and band_set of OscillationEvents_Classification, and in feat_list of OscillationEvents_FeatureCheck)
 
 %MUA
 mua_band = [300 6000]; %Hz, same as NNx_BaseAnalysis
@@ -489,17 +496,17 @@ for prb = 1:nprb
 end
 
 %channel pairs for the coherence: every channel and its neighbor a fixed step away, in both directions
-coh_kinds = {'within','between','within100'}; %same shank 200 um apart, same depth on the next shank (200 um), same shank 100 um apart
-coh_step = [2 0; 0 1; 1 0]; %depths and shanks between the two channels of each kind
-coh_nb = cell(nprb,3); %{probe,kind} [channels x 2] neighbor toward lower / higher numbers, 0 = none
-coh_pairs = cell(nprb,3); %{probe,kind} [pairs x 2] every pair at exactly that spacing, positions in layout.chans
+coh_kinds = {'within100','between'}; %adjacent channel on the same shank, same depth on the next shank
+coh_step = [1 0; 0 1]; %depths and shanks between the two channels of each kind
+coh_nb = cell(nprb,2); %{probe,kind} [channels x 2] neighbor toward lower / higher numbers, 0 = none
+coh_pairs = cell(nprb,2); %{probe,kind} [pairs x 2] every pair of adjacent channels, positions in layout.chans
 for prb = 1:nprb
     site = zeros(size(ProbeInfo.ProbeMaps{probes(prb)})); % [depths x shanks] which kept channel sits where, row 1 = the first kept channel of each shank, 0 = removed or empty
     drow = round(layout.depth_mm{prb}/depth_pitch) + 1; % [1 x channels] depth as a row number, so the same row = the same depth on every shank
     for c = 1:layout.usable(prb)
         site(drow(c),layout.shank{prb}(c)) = c;
     end
-    for k = 1:3
+    for k = 1:2
         coh_nb{prb,k} = zeros(layout.usable(prb),2);
         coh_pairs{prb,k} = zeros(0,2);
         for c = 1:layout.usable(prb)
@@ -538,7 +545,7 @@ ds = 30; %30 kHz to 1 kHz, same as oshkosh
 fs30 = 30000;
 chblock = 16; %channels filtered at once (all CPU threads still get used, much less memory)
 psd_f = (0:fs/2)'; %Hz, Welch frequencies (nfft = fs, so 1 Hz apart)
-specfit = (psd_f >= spec_range(1) & psd_f <= spec_range(2)) & (psd_f < line_excl(1) | psd_f > line_excl(2)); %freqs used for the peak, the total power and the stim split's 1/f fit
+specfit = (psd_f >= spec_range(1) & psd_f <= spec_range(2)) & (psd_f < line_excl(1) | psd_f > line_excl(2)); %freqs used for the peak and the stim split's 1/f fit
 fidx = find(specfit);
 nband = size(pow_bands,1);
 inband = psd_f >= pow_bands(:,1)' & psd_f < pow_bands(:,2)'; % [freqs x bands] which freqs belong to each band
@@ -568,7 +575,6 @@ chFeat = cell(1,nprb);
 psdEv = cell(1,nprb);
 psdRel = cell(1,nprb); %[events x freqs] event spectrum / quiet spectrum, median over channels
 bandpow = cell(1,nprb); %[events x bands] log10(event band power / quiet band power), median over channels
-bandshare = cell(1,nprb); %[events x bands] band power / total power, median over channels
 shank_lag = cell(1,nprb); %[events x shanks] ms each shank trails the reference shank
 shank_r = cell(1,nprb); %[events x shanks] Pearson r at that lag
 xc_ref = cell(1,nprb); %[events x 1] which shank was the reference
@@ -582,9 +588,9 @@ mua_z_med = cell(1,nprb);
 mua_z_sum = cell(1,nprb);
 evFeat = cell(1,nprb); %struct of [events x 1] columns measured once per event in the loop below, they go straight into the event table
 
-%names of the coherence columns, e.g. coh_within_8_20
-coh_names = cell(3,2); %{kind,band}
-for k = 1:3
+%names of the coherence columns, e.g. coh_within100_8_20
+coh_names = cell(2,2); %{kind,band}
+for k = 1:2
     for b = 1:2
         coh_names{k,b} = sprintf('coh_%s_%d_%d',coh_kinds{k},coh_bands(b,1),coh_bands(b,2));
     end
@@ -596,7 +602,7 @@ for prb = 1:nprb
     for f = 1:numel(loop_feats)
         evFeat{prb}.(loop_feats{f}) = nan(nev_prb(prb),1);
     end
-    for k = 1:3
+    for k = 1:2
         evFeat{prb}.(['fallback_' coh_kinds{k}]) = false(nev_prb(prb),1);
     end
     blank = nan(nev_prb(prb),layout.usable(prb)); % [events x channels]
@@ -604,7 +610,6 @@ for prb = 1:nprb
     psdEv{prb} = nan(nev_prb(prb),numel(psd_f));
     psdRel{prb} = nan(nev_prb(prb),numel(psd_f));
     bandpow{prb} = nan(nev_prb(prb),nband);
-    bandshare{prb} = nan(nev_prb(prb),nband);
     shank_lag{prb} = nan(nev_prb(prb),layout.nshank(prb));
     shank_r{prb} = nan(nev_prb(prb),layout.nshank(prb));
     xc_ref{prb} = nan(nev_prb(prb),1);
@@ -949,8 +954,8 @@ for file = 1:nfiles
             end
 
             %coherence: which channel pairs does this event get? the ones where both channels take part
-            prs = cell(1,3); %{kind} [pairs x 2]
-            for k = 1:3
+            prs = cell(1,2); %{kind} [pairs x 2]
+            for k = 1:2
                 prs{k} = coh_pairs{prb,k};
                 prs{k} = prs{k}(ok(prs{k}(:,1)) & ok(prs{k}(:,2)),:);
                 if isempty(prs{k}) == true
@@ -970,14 +975,14 @@ for file = 1:nfiles
             fuse = any(infq,1);
             tap = dpss(numel(w),coh_nw,coh_ntap); % [ms x tapers]
             J = nan(sum(fuse),coh_ntap,numel(chans)); % [freqs x tapers x channels], complex once filled
-            for c = unique(vertcat(prs{:}))'
+            for c = reshape(unique(vertcat(prs{:})),1,[]) %always one channel at a time, also with a single pair
                 x = double(lfpn(chans(c),w))';
                 sp1 = fft((x - mean(x)).*tap,nfft);
                 J(:,:,c) = sp1(fuse,:);
             end
 
             %magnitude-squared coherence of each pair, mean over the band's freqs, then the median over pairs
-            for k = 1:3
+            for k = 1:2
                 coh = zeros(size(prs{k},1),2); % [pairs x bands]
                 for i = 1:size(prs{k},1)
                     Ja = J(:,:,prs{k}(i,1));
@@ -986,7 +991,10 @@ for file = 1:nfiles
                     coh(i,:) = [mean(cxy(infq(1,fuse))) mean(cxy(infq(2,fuse)))];
                 end
                 for b = 1:2
-                    evFeat{prb}.(coh_names{k,b})(ev) = median(coh(:,b)); %NaN if there isn't a single neighbor to pair with
+                    evFeat{prb}.(coh_names{k,b})(ev) = median(coh(:,b));
+                    if isempty(coh) == true
+                        evFeat{prb}.(coh_names{k,b})(ev) = 0; %no neighbor to pair with, e.g. the only channel on its shank (used to be NaN)
+                    end
                 end
             end
 
@@ -1029,11 +1037,6 @@ for file = 1:nfiles
             nwin = min(welch_ms,numel(w));
             pxx = pwelch(lfp(chans(ok),w)',hann(nwin),floor(nwin/2),fs,fs); % [freqs x channels] uV^2/Hz
             psdEv{prb}(ev,:) = mean(pxx,2)';
-
-            %band share: each band's part of the channel's total power in spec_range (minus mains), median over channels
-            for b = 1:nband
-                bandshare{prb}(ev,b) = median(sum(pxx(inband(:,b),:),1)./sum(pxx(specfit,:),1));
-            end
 
             %event vs quiet: each channel against its own quiet periods in this recording, median over channels
             t_quiet = tic;
@@ -1287,10 +1290,8 @@ ef = cell(1,nprb);
 init_ch = cell(1,nprb); %{probe} [events x channels] true = this channel started at the exact ms of the event onset
 layout.n_active = zeros(1,nprb); %channels of each probe that took part in at least one event, over all recordings (frac_ch counts out of these)
 pow_names = cell(1,nband); %column name of each band, e.g. bandpow_4_8 (event vs quiet)
-share_names = cell(1,nband); %and bandshare_4_8 (share of the total power)
 for b = 1:nband
     pow_names{b} = sprintf('bandpow_%d_%d',pow_bands(b,1),pow_bands(b,2));
-    share_names{b} = sprintf('bandshare_%d_%d',pow_bands(b,1),pow_bands(b,2));
 end
 for prb = 1:nprb
     nev = nev_prb(prb);
@@ -1316,7 +1317,7 @@ for prb = 1:nprb
     for f = 1:numel(loop_feats)
         E.(loop_feats{f}) = evFeat{prb}.(loop_feats{f});
     end
-    for k = 1:3
+    for k = 1:2
         E.(['fallback_' coh_kinds{k}]) = evFeat{prb}.(['fallback_' coh_kinds{k}]);
     end
     E.n_ch = zeros(nev,1);
@@ -1331,12 +1332,9 @@ for prb = 1:nprb
     E.rms_sum = nan(nev,1);
     E.peak_hz = nan(nev,1);
     E.hm_width_oct = nan(nev,1);
-    %both band power measures, already per event
+    %band power, already per event
     for b = 1:nband
         E.(pow_names{b}) = bandpow{prb}(:,b);
-    end
-    for b = 1:nband
-        E.(share_names{b}) = bandshare{prb}(:,b);
     end
     E.shank_onset_ms = nan(nev,layout.nshank(prb)); % [events x shanks]
     E.shank_lag_ms = shank_lag{prb}; % [events x shanks]
@@ -1688,9 +1686,9 @@ for prb = 1:nprb
     featureReport.n_speed_tie(prb) = sum(E.speed_tie);
     featureReport.n_curvature_0(prb) = sum(E.curvature == 0);
     featureReport.n_single_shank(prb) = sum(E.single_shank);
-    featureReport.n_fallback_within(prb) = sum(E.fallback_within);
+    featureReport.n_fallback_within100(prb) = sum(E.fallback_within100);
     featureReport.n_fallback_between(prb) = sum(E.fallback_between);
-    featureReport.n_no_pairs(prb) = sum(E.n_pairs_within == 0 | E.n_pairs_between == 0);
+    featureReport.n_no_pairs(prb) = sum(E.n_pairs_within100 == 0 | E.n_pairs_between == 0);
     featureReport.n_no_crossing(prb) = sum(isnan(E.onset_ms));
     featureReport.n_too_few_shanks(prb) = sum(E.prop_label == "too few shanks");
     featureReport.n_spec_width_nan(prb) = sum(isnan(E.hm_width_oct) & isnan(E.onset_ms) == false);
@@ -1771,13 +1769,14 @@ if savefeatures == 1
     settings.range_cuts = range_cuts;
     settings.range_pcts = range_pcts;
     settings.pow_bands = pow_bands;
-    fname = sprintf([animal '-EventFeatures']);
+    settings.run_tag = run_tag;
+    fname = sprintf([animal '-EventFeatures' run_tag]);
     save([out_dir '\' fname], 'eventFeatures','chFeat','psdEv','psdRel','quietPsd','quietPow','psd_f','layout','oscillations','fileReport','featureReport', ...
         'xcReport','stimSplit','splitReport','init_ch','initReport','dirBias','settings','-v7.3');
     for prb = 1:nprb
         writetable(eventFeatures{prb},[out_dir '\' fname '-probe' num2str(probes(prb)) '.csv']); %shank_onset_ms, shank_lag_ms, shank_xc_r and added_lag_ms split into one column per shank
     end
-    writetable(stimSplit,[out_dir '\' animal '-StimSplit-V1.csv']);
+    writetable(stimSplit,[out_dir '\' animal '-StimSplit-V1' run_tag '.csv']);
     disp('saved')
 end
 
@@ -1860,7 +1859,7 @@ disp('n_no_crossing = events where no channel''s envelope crossed z_thr (all NaN
 disp('n_mua_mad0 = event x channel MUA z''s dropped because that channel''s baseline MAD was 0 (too quiet). n_spec_width_nan = half-max not reached inside spec_range.')
 disp(['n_quiet_bins = ' num2str(welch_ms) ' ms bins outside events and stims, what bandpow, peak_hz and hm_width_oct get compared with (few bins = a shaky comparison). quiet_time_s = how long that took.'])
 disp(['n_near_simul = events with 2+ shanks that all start within ' num2str(initial_window_ms) ' ms (speed and curvature 0). n_active_ch = channels in at least one event, what frac_ch counts out of.'])
-disp('n_fallback_within / between = events without a single participating pair, so their coherence uses neighbors that don''t take part. n_no_pairs = not even a neighbor (coherence NaN).')
+disp('n_fallback_within100 / between = events without a single participating pair, so their coherence uses neighbors that don''t take part. n_no_pairs = not even a neighbor (coherence 0).')
 disp('---------- Direction of shank recruitment ----------')
 disp(dirBias)
 disp('bias = (n_pos - n_neg)/(n_pos + n_neg), 1 = always toward higher shanks. n_zero = no shank added after the initiating ones. File 0 = all recordings.')

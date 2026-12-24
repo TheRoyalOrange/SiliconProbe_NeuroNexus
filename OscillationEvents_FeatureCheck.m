@@ -34,7 +34,7 @@
 %   Loaded per animal from <save_directory>\OscillationEvents\<animal>\<animal>-EventFeatures.mat:
 %     eventFeatures (cell, 1 x probes) - table per probe, one row per event. Columns
 %       used: condition (string), onset_ms (ms, NaN = no z_thr crossing),
-%       single_shank, fallback_within, fallback_between (logical) and every feat_list
+%       single_shank, fallback_within100, fallback_between (logical) and every feat_list
 %       column (double, events x 1)
 %     settings (struct) - every field but ignore_settings gets compared between
 %       animals (.detect field by field). .probes finds the probe, .spec_range (Hz)
@@ -118,7 +118,7 @@ nbins = 30; %about how many bins per histogram
 
 %these settings may differ between animals: file paths, which probes ran, and what only changes the MUA, the stim split, the labels or the xcReport
 ignore_settings = {'files','probes','v1_prb','s1_prb','MUA','mua_band','MUAthresh','mua_base_ms','split_conds','ttx_tag','split_win_ms', ...
-    'min_shanks_label','curv_lin_max','r2_lin_min','range_cuts','range_pcts'};
+    'min_shanks_label','curv_lin_max','r2_lin_min','range_cuts','range_pcts','run_tag'};
 
 %%%Features%%%
 %column, group, axis label, bins ('log', 'lin', 'unit' = 0 to 1, 'hz' = whole Hz on a log axis, a number = step between the possible values)
@@ -138,11 +138,10 @@ feat_list = { ...
     'bandpow_55_80'       4  '55-80 Hz, log10(event / quiet)'         'lin'
     'bandpow_8_20'        4  '8-20 Hz, log10(event / quiet)'          'lin'
     'bandpow_25_45'       4  '25-45 Hz, log10(event / quiet)'         'lin'
-    'curvature'           5  'curvature (+ = middle shanks first)'    'lin'
     'shank_xc_r_med'      5  'median r between shanks'                'lin'
-    'coh_within_8_20'     6  'same shank, 8-20 Hz coherence'          'unit'
+    'coh_within100_8_20'  6  'same shank, 8-20 Hz coherence'          'unit'
     'coh_between_8_20'    6  'next shank, 8-20 Hz coherence'          'unit'
-    'coh_within_25_45'    6  'same shank, 25-45 Hz coherence'         'unit'
+    'coh_within100_25_45' 6  'same shank, 25-45 Hz coherence'         'unit'
     'coh_between_25_45'   6  'next shank, 25-45 Hz coherence'         'unit'
     'other_overlap'       7  'fraction covered by other probe'        'unit'
     %taken out of the clustering on 2026-12-24, still tracked
@@ -154,6 +153,7 @@ feat_list = { ...
     'bandpow_13_30'       8  '13-30 Hz, log10(event / quiet)'         'lin'
     'bandpow_30_45'       8  '30-45 Hz, log10(event / quiet)'         'lin'
     'recruit_speed_mm_ms' 8  'speed (mm/ms, + = to higher shanks)'    'lin'
+    'curvature'           8  'curvature (+ = middle shanks first)'    'lin'
     %never clustered in this version, only there to compare with
     'rise_ms'             9  'rise, 10-90% (ms)'                      'log'
     'decay_ms'            9  'decay, 90-10% (ms)'                     'log'
@@ -191,7 +191,7 @@ ages = zeros(1,nanimal); %days
 file_date = strings(1,nanimal);
 evTabs = cell(nprb,nanimal); %{probe,animal} event table, [] = this probe wasn't analyzed
 sets = cell(1,nanimal); %{animal} settings, with the detect ones as their own fields
-needed = [feats {'condition','onset_ms','single_shank','fallback_within','fallback_between'}];
+needed = [feats {'condition','onset_ms','single_shank','fallback_within100','fallback_between'}];
 oldfiles = {}; %animals whose tables miss columns
 for a = 1:nanimal
     disp(['FeatureCheck: Loading ' animals{a}])
@@ -275,7 +275,7 @@ for p = 1:nprb
             n_nocross = sum(keep & nocross);
             T = T(keep & nocross == false,:);
             conds = strjoin(unique(T.condition),", ");
-            flags = [sum(T.single_shank) sum(T.fallback_within) sum(T.fallback_between)];
+            flags = [sum(T.single_shank) sum(T.fallback_within100) sum(T.fallback_between)];
 
             featX{p,a} = zeros(height(T),nf); % [events x features]
             for f = 1:nf
