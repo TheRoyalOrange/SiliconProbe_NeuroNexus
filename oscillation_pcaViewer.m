@@ -12,7 +12,8 @@ function fig = oscillation_pcaViewer(results_file)
 %     mouse drag turns it too, scroll zooms, clicking a point shows which event it is
 %
 % Inputs:
-%   results_file (string) - <animal>-PCATest-<area>.mat of OscillationEvents_PCATest.
+%   results_file (string) - <animal>-PCATest-<area>.mat of OscillationEvents_PCATest, or
+%     PCATest-<area>-allAnimals.mat for all animals together.
 %     Fields used:
 %       animal, area (string)
 %       scores (double, events x components), explained (double, components x 1, %)
@@ -40,7 +41,6 @@ R = load(results_file,'animal','area','scores','explained','npc_pa','meta','ev_r
 color_list = R.settings_pca.color_list;
 npc = size(R.scores,2);
 turn = 5; %degrees per key press
-hues = [37 125 224; 244 114 48; 0 184 148; 242 166 0; 238 127 172; 0 138 23; 106 76 226; 236 70 71]/255;
 
 %names of the components for the popups
 pcnames = cell(1,npc);
@@ -97,10 +97,7 @@ reset_view
         hold(ax,'on')
         if strcmp(color_list{c,2},'cat') == true
             [g,gname] = findgroups(string(val));
-            gcol = hues;
-            if numel(gname) > size(hues,1)
-                gcol = turbo(numel(gname)); %more categories than colors
-            end
+            gcol = parula(numel(gname)); %same palette as the numbers, one step per category
             h = scatter3(ax,X(:,1),X(:,2),X(:,3),18,gcol(g,:),'filled');
             hl = gobjects(1,numel(gname)); %empty points for the legend
             for j = 1:numel(gname)
@@ -126,6 +123,9 @@ reset_view
         h.DataTipTemplate.Interpreter = 'none';
         h.DataTipTemplate.DataTipRows = [dataTipTextRow('row in eventFeatures',R.ev_row); dataTipTextRow('file',R.meta.file); ...
             dataTipTextRow('condition',cellstr(R.meta.condition)); dataTipTextRow('onset_ms',R.meta.onset_ms,'%.0f')];
+        if ismember('animal',R.meta.Properties.VariableNames) == true %all animals together
+            h.DataTipTemplate.DataTipRows = [dataTipTextRow('animal',cellstr(R.meta.animal)); h.DataTipTemplate.DataTipRows];
+        end
 
         %same scale on every axis, with fixed limits so nothing jumps while turning
         lo = min(X,[],1);

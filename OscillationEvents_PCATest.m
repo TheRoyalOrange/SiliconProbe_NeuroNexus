@@ -16,6 +16,9 @@
 %        the other animals?
 %     6. leave out: how much do the distances between events change without a feature, or
 %        without a whole group?
+%     7. all animals together: one PCA on every event of every animal (per probe), with the
+%        same checks and figures, to see whether the animals and recordings overlap. Also:
+%        do its components come back without one of the animals, and in each one's own PCA?
 %   oscillation_pcaViewer(<saved file>) then opens the events in 3D.
 %
 % Inputs:
@@ -33,7 +36,8 @@
 %   spec_feats (cell of strings), spec_weight (0/1) - the spectral features, and whether
 %     they get divided by sqrt(how many there are) after the z-scoring
 %   meta_list, color_list (cell, n x 2) - eventFeatures columns for the bottom of the
-%     heatmap / the scatter colors, 'cat' (categories) or 'num' (numbers)
+%     heatmap / the scatter colors, 'cat' (categories, in color_list also counts) or
+%     'num' (numbers)
 %   n_pa, npc_min, npair_pc, n_boot, max_dist_ev, rng_seed, ignore_settings - see setup
 %   Loaded per animal from <save_directory>\OscillationEvents\<animal>\<animal>-EventFeatures.mat:
 %     eventFeatures (cell, 1 x probes) - table per probe, one row per event. Columns
@@ -79,11 +83,21 @@
 %   sim_animals (cell, 1 x probes) - which of animals those rows are
 %   pcaReport (table, one row per probe x animal) - probe, area, animal, n_events, n_feats,
 %     npc_pa, var_kept (% variance of the kept components), dropped_feats, file_date
+%   pcaAll (cell, 1 x probes) - struct of the PCA on all animals together, [] = not run.
+%     Same fields as pcaRes (no .file_date), but .animal = 'allAnimals', .Z is z-scored over
+%     all animals at once and .npc_show only depends on this PCA. .meta also has
+%     animal (categorical, in the order of animals) and cond_tidy (string, condition
+%     with the repeat number off and one spelling), .animals (cell) - who is in it.
+%     .simDrop, .rankDrop, .simOwn, .rankOwn [animals x components] - |cosine similarity| and
+%     PC number of the best match, in the combined PCA without that animal / in its own PCA
 %   Saved (savecheck = 1), a new run overwrites the old one:
 %     <res_dir>\<animal>\<animal>-PCATest-<area>.mat (the fields of pcaRes as variables)
 %       and PNGs: -hist, -parallel, -heatmap, -scatter-PC<x>-PC<y>, -leaveout
 %     <res_dir>\PCATest-summary.csv (pcaReport), PCATest-acrossAnimals.mat, and PNGs:
 %       PCATest-<area>-animals-matchedToFirst, -animals-matchedPairwise, -leaveout
+%     <res_dir>\all_animals\PCATest-<area>-allAnimals.mat (pcaAll) and PNGs: -hist, -parallel,
+%       -scree, -heatmap, -scatter-PC<x>-PC<y>, -repeatability, -leaveout
+%       (all_animals_eqfreqs instead of all_animals if spec_weight = 0)
 %
 % Dependencies: OscillationEvents_Features.m (run on every animal, same version and
 %   settings), Statistics and Machine Learning Toolbox (pca, pdist, corr, prctile,
@@ -104,6 +118,9 @@
 %     the next shank. No such channel (n_pairs_<kind> = 0) = 0, also in feature files
 %     that still have NaN there.
 %   - With 1 shank, shank_xc_r_med is set to 0, see single_shank in the heatmap.
+%   - All animals together: every event counts the same, so animals with more events
+%     weigh more. Its PCs are not the PCs of the single animals.
+%   - cond_tidy takes a one-digit _<number> at the end for a repeat (light22_40 stays).
 %   - A feature dropped in one animal has loading 0 there when animals get compared.
 
 
@@ -148,7 +165,7 @@ close_figs = 1;
 group_names = {'Timing and shape','Spatial','Amplitude','Frequency','Travel and correlation','Coherence','Other probe'};
 feat_list = { ...
     'dur_ms'              1  'log'
-    'iei_ms'              1  'log'
+    %'iei_ms'              1  'log'  <- left out 2026-12-24: goes with nothing else, made up a component by itself. Still in meta_list
     't_crest'             1  'log'
     'frac_ch'             2  'log'
     'spatial_crest'       2  'none'
@@ -183,6 +200,7 @@ meta_list = { ...
     'stim_during'          'cat'
     'single_shank'         'cat'
     'onset_ms'             'num'
+    'iei_ms'               'num'
     'curvature'            'num'
     't_centroid'           'num'
     'n_shanks'             'num'
@@ -195,6 +213,7 @@ meta_list = { ...
     };
 
 %what to color the scatter plots by (here and in the viewer)
+%'cat' = separate values (also counts), one step of the palette each. 'num' = continuous, the same palette as a gradient
 color_list = { ...
     'file'                 'cat'
     'condition'            'cat'
@@ -203,7 +222,7 @@ color_list = { ...
     'dur_ms'               'num'
     'coll_peak_z'          'num'
     'peak_hz'              'num'
-    'n_shanks'             'num'
+    'n_shanks'             'cat'
     'init_ch_depth_mm'     'num'
     'curvature'            'num'
     };
@@ -296,6 +315,7 @@ end
 %% Data PreProcessing: Pick the events, transform and z-score the features
 pcaRes = cell(nprb,nanimal);
 rawX = cell(nprb,nanimal); %{probe,animal} [events x features] before the transform, kept for the histograms
+allX = cell(nprb,nanimal); %same with every feature, also the dropped ones, kept for the PCA of all animals together
 problems = {}; %missing values, or values that can't be logged
 skipped = {}; %too few events for a PCA
 settings_pca = struct('cond_include',{cond_include},'feat_list',{feat_list},'group_names',{group_names}, ...
@@ -356,6 +376,7 @@ for p = 1:nprb
         sd(max(Xt,[],1) == min(Xt,[],1)) = 0; %rounding can leave a tiny SD on a constant
         used = sd ~= 0;
         rawX{p,a} = X(:,used);
+        allX{p,a} = X;
 
         R = struct();
         R.animal = animals{a};
@@ -596,7 +617,7 @@ end
 %% Data Visualization: Colors for all figures
 bwr = interp1([-1 0 1],[0.055 0.24 0.494; 1 1 1; 0.76 0.12 0.14],linspace(-1,1,256)); %blue = negative, white = 0, red = positive
 blues = interp1([0 0.5 1],[1 1 1; 0.42 0.67 0.945; 0.055 0.24 0.494],linspace(0,1,256));
-hues = [37 125 224; 244 114 48; 0 184 148; 242 166 0; 238 127 172; 0 138 23; 106 76 226; 236 70 71]/255; %categories
+hues = [37 125 224; 244 114 48; 0 184 148; 242 166 0; 238 127 172; 0 138 23; 106 76 226; 236 70 71]/255; %lines, bars and histograms
 
 
 %% Data Visualization: Histograms before and after, and the parallel analysis
@@ -791,10 +812,7 @@ for p = 1:nprb
                 if strcmp(color_list{c,2},'cat') == true
                     [g,gname] = findgroups(string(val));
                     ng = numel(gname);
-                    gcol = hues;
-                    if ng > size(hues,1)
-                        gcol = turbo(ng); %more categories than colors
-                    end
+                    gcol = parula(ng); %same palette as the numbers, one step per category
                     scatter(x,y,10,gcol(g,:),'filled')
                     hl = gobjects(1,ng); %empty points for the legend, the real ones are mixed
                     for k = 1:ng
@@ -878,10 +896,7 @@ for p = 1:nprb
     end
 
     %leave out: bar = median over animals, dots = the animals
-    acol = hues;
-    if nw > size(hues,1)
-        acol = turbo(nw); %more animals than colors
-    end
+    acol = parula(nw); %one step of the palette per animal
     figure()
     set(gcf,'Position',[40 40 1300 750]);
     tl = tiledlayout(1,2,'TileSpacing','compact');
@@ -1016,5 +1031,652 @@ if savecheck == 1
         for a = find(done(p,:))
             disp(['  oscillation_pcaViewer(''' res_dir '\' animals{a} '\' animals{a} '-PCATest-' prb_names{p} '.mat'')'])
         end
+    end
+end
+
+
+%% Data Analysis: One PCA on all events of all animals together
+pcaAll = cell(1,nprb);
+all_dir = [res_dir '\all_animals'];
+if spec_weight == 0
+    all_dir = [res_dir '\all_animals_eqfreqs']; %spectral features not turned down
+end
+if savecheck == 1 && isfolder(all_dir) == false
+    mkdir(all_dir)
+end
+rawAll = cell(1,nprb); %{probe} [events x features] before the transform, kept for the histograms
+
+%file is only a number within an animal, so use animal instead
+meta_all = meta_list;
+meta_all(strcmp(meta_all(:,1),'file'),1) = {'animal'};
+meta_all(strcmp(meta_all(:,1),'condition'),1) = {'cond_tidy'};
+color_all = color_list;
+color_all(strcmp(color_all(:,1),'file'),1) = {'animal'};
+color_all(strcmp(color_all(:,1),'condition'),1) = {'cond_tidy'};
+for p = 1:nprb
+    who = find(done(p,:));
+    if numel(who) < 2
+        continue %nothing to put together
+    end
+
+    %stack the events of every animal
+    X = vertcat(allX{p,who}); % [events x features] raw
+    meta = table();
+    ev_row = [];
+    for a = who
+        m = pcaRes{p,a}.meta;
+        m.animal = repmat(string(animals{a}),height(m),1);
+        meta = [meta; m]; %#ok<AGROW>
+        ev_row = [ev_row; pcaRes{p,a}.ev_row]; %#ok<AGROW>
+    end
+    meta.animal = categorical(meta.animal,string(animals(who))); %keeps the order of animals in the legend
+
+    %same recording type = same name in every animal (only for the colors)
+    cond = regexprep(string(meta.condition),'_\d$',''); %repeats, e.g. whisker_2
+    cond = regexprep(cond,'whiskeractive','whiskerActive','ignorecase');
+    meta.cond_tidy = regexprep(cond,'(?<!_)TTX$','_TTX'); %sponTTX
+
+    %same transforms as before
+    Xraw = X;
+    for f = 1:nf_all
+        x = X(:,f);
+        if strcmp(feat_list{f,3},'log') == true
+            if ismember(feats_all{f},floor1_feats) == true
+                x(x < 1) = 1;
+            end
+            x = log10(x);
+        elseif strcmp(feat_list{f,3},'asinh') == true
+            x = asinh(x/median(abs(x(x ~= 0))));
+        end
+        X(:,f) = x;
+    end
+
+    %z-score over all animals at once, so differences between animals stay in
+    sd = std(X,0,1);
+    sd(max(X,[],1) == min(X,[],1)) = 0;
+    used = sd ~= 0;
+    rawAll{p} = Xraw(:,used);
+    R = struct();
+    R.animal = 'allAnimals';
+    R.animals = animals(who);
+    R.area = prb_names{p};
+    R.probe = prbs(p);
+    R.n_events = size(X,1);
+    R.feats = feats_all(used);
+    R.fgroup = [feat_list{used,2}];
+    R.ftrans = feat_list(used,3)';
+    R.dropped_feats = feats_all(used == false);
+    R.Z = (X(:,used) - mean(X(:,used),1))./sd(used);
+    isspec = ismember(R.feats,spec_feats);
+    R.feat_wt = ones(1,sum(used));
+    if spec_weight == 1
+        R.feat_wt(isspec) = 1/sqrt(sum(isspec));
+    end
+    R.meta = meta;
+    R.ev_row = ev_row; %row in eventFeatures of its own animal
+    R.settings_pca = settings_pca;
+    R.settings_pca.meta_list = meta_all;
+    R.settings_pca.color_list = color_all; %the viewer colors by these
+
+    %PCA and parallel analysis
+    disp(['PCATest: PCA on all animals together, ' R.area ', ' num2str(R.n_events) ' events'])
+    rng(rng_seed)
+    nf = numel(R.feats);
+    Zw = R.Z.*R.feat_wt;
+    [R.loadings,R.scores,R.latent,~,R.explained] = pca(Zw);
+    pa_ev = zeros(n_pa,nf); % [shuffles x components]
+    for i = 1:n_pa
+        Zs = Zw;
+        for f = 1:nf
+            Zs(:,f) = Zw(randperm(R.n_events),f);
+        end
+        pa_ev(i,:) = sort(eig(cov(Zs)),'descend')';
+    end
+    R.pa95 = prctile(pa_ev,95,1);
+    R.npc_pa = find(R.latent' <= R.pa95,1) - 1; %up to the first one that isn't above the shuffles
+    R.npc_show = min(max(npc_min,R.npc_pa),nf);
+
+    %how each feature goes with each component
+    R.r_feat = corr(R.Z,R.scores); % [features x components]
+    R.share_kept = sum(R.r_feat(:,1:R.npc_pa).^2,2);
+
+    %how much of each component do the things outside of the PCA explain?
+    R.metaFrac = nan(nmeta,nf);
+    for m = 1:nmeta
+        x = R.meta.(meta_all{m,1});
+        if isscalar(unique(x(ismissing(x) == false))) == true
+            continue %only one value, stays blank
+        end
+        if strcmp(meta_all{m,2},'cat') == true
+            g = findgroups(x);
+            for k = 1:nf
+                gm = accumarray(g,R.scores(:,k),[],@mean);
+                R.metaFrac(m,k) = sum(gm(g).^2)/sum(R.scores(:,k).^2); %between-group sum of squares / total
+            end
+        else
+            R.metaFrac(m,:) = corr(double(x),R.scores,'Type','Spearman','Rows','pairwise').^2;
+        end
+    end
+
+    %do the components come back when the events are resampled?
+    rng(rng_seed)
+    sim = zeros(n_boot,nf); % [bootstraps x components]
+    whichpc = zeros(n_boot,nf); %PC number of the match
+    for b = 1:n_boot
+        Zb = R.Z(randi(R.n_events,R.n_events,1),:); %events with replacement
+        sd = std(Zb,0,1);
+        sd(sd == 0) = 1;
+        Zb = (Zb - mean(Zb,1))./sd;
+        C = abs(R.loadings'*pca(Zb.*R.feat_wt)); %|cosine similarity|
+        M = matchpairs(1 - C,2);
+        sim(b,M(:,1)) = C(sub2ind(size(C),M(:,1),M(:,2)));
+        whichpc(b,M(:,1)) = M(:,2);
+    end
+    R.bootReport = table((1:nf)',median(sim,1)',prctile(sim,5,1)',mean(whichpc == 1:nf,1)','VariableNames',{'PC','sim_median','sim_p5','same_rank'});
+
+    %do they come back without one of the animals, and are they in each animal's own PCA?
+    nw = numel(who);
+    R.simDrop = nan(nw,nf); % [animals x components of the combined PCA] without this animal
+    R.rankDrop = nan(nw,nf); %PC number of the match
+    R.simOwn = nan(nw,nf); %this animal's own PCA
+    R.rankOwn = nan(nw,nf);
+    for j = 1:nw
+        Zd = R.Z(R.meta.animal ~= animals{who(j)},:);
+        sd = std(Zd,0,1);
+        sd(sd == 0) = 1;
+        Zd = (Zd - mean(Zd,1))./sd;
+        C = abs(R.loadings'*pca(Zd.*R.feat_wt));
+        M = matchpairs(1 - C,2);
+        R.simDrop(j,M(:,1)) = C(sub2ind(size(C),M(:,1),M(:,2)));
+        R.rankDrop(j,M(:,1)) = M(:,2);
+
+        %own loadings on the features of the combined PCA, a dropped feature is 0
+        own = pcaRes{p,who(j)};
+        W = zeros(nf,numel(own.feats));
+        [there,loc] = ismember(R.feats,own.feats);
+        W(there,:) = own.loadings(loc(there),:);
+        C = abs(R.loadings'*W);
+        M = matchpairs(1 - C,2);
+        R.simOwn(j,M(:,1)) = C(sub2ind(size(C),M(:,1),M(:,2)));
+        R.rankOwn(j,M(:,1)) = M(:,2);
+    end
+
+    %leave out each feature, then each group
+    rng(rng_seed)
+    evs = 1:R.n_events;
+    if R.n_events > max_dist_ev
+        evs = randperm(R.n_events,max_dist_ev); %the same events every time
+    end
+    groups = unique(R.fgroup);
+    rfull = tiedrank(pdist(R.scores(evs,1:R.npc_show))');
+    left_out = [string(R.feats)'; string(group_names(groups))'];
+    is_group = [false(nf,1); true(numel(groups),1)];
+    r_dist = zeros(numel(left_out),1);
+    for i = 1:numel(left_out)
+        if is_group(i) == false
+            stay = (1:nf) ~= i;
+        else
+            stay = R.fgroup ~= groups(i - nf);
+        end
+        wt = ones(1,sum(stay));
+        isspec = ismember(R.feats(stay),spec_feats);
+        if spec_weight == 1
+            wt(isspec) = 1/sqrt(sum(isspec));
+        end
+        [~,S] = pca(R.Z(:,stay).*wt);
+        S = S(evs,1:min(R.npc_show,size(S,2)));
+        r_dist(i) = corr(rfull,tiedrank(pdist(S)')); %are close events still close?
+    end
+    R.leaveReport = table(left_out,is_group,r_dist);
+
+    pcaAll{p} = R;
+    if savecheck == 1
+        save([all_dir '\PCATest-' R.area '-allAnimals'],'-struct','R');
+    end
+end
+
+
+%% Data Visualization: Scatter plots of all animals together, colored by everything in color_list
+for p = 1:nprb
+    if isempty(pcaAll{p}) == true
+        continue
+    end
+    R = pcaAll{p};
+    nev = size(R.scores,1);
+    rng(rng_seed)
+    mix = randperm(nev); %random plotting order, so one animal doesn't cover the rest
+    prs = nchoosek(1:min(npair_pc,numel(R.feats)),2);
+    for i = 1:size(prs,1)
+        x = R.scores(mix,prs(i,1));
+        y = R.scores(mix,prs(i,2));
+        xl = [min(x) max(x)] + [-0.05 0.05]*(max(x) - min(x));
+        yl = [min(y) max(y)] + [-0.05 0.05]*(max(y) - min(y));
+
+        figure()
+        set(gcf,'Position',[20 40 1880 900]);
+        tl = tiledlayout(2,ceil(ncolor/2),'TileSpacing','compact','Padding','compact');
+        for c = 1:ncolor
+            nexttile
+            val = R.meta.(color_all{c,1})(mix);
+            hold on
+            if strcmp(color_all{c,2},'cat') == true
+                if iscategorical(val) == false
+                    val = categorical(string(val));
+                end
+                gname = categories(val);
+                g = double(val);
+                ng = numel(gname);
+                gcol = parula(ng); %same palette as the numbers, one step per category
+                scatter(x,y,5,gcol(g,:),'filled')
+                hl = gobjects(1,ng); %empty points for the legend, the real ones are mixed
+                for k = 1:ng
+                    hl(k) = plot(NaN,NaN,'.','Color',gcol(k,:),'MarkerSize',16);
+                end
+                legend(hl,gname,'Interpreter','none','FontSize',7,'Location','southoutside','NumColumns',2,'Box','off')
+            else
+                val = double(val);
+                scatter(x,y,5,val,'filled')
+                lims = prctile(val,[2 98]);
+                if lims(1) == lims(2)
+                    lims = lims + [-0.5 0.5];
+                end
+                clim(lims)
+                colorbar
+            end
+            hold off
+            axis equal
+            xlim(xl)
+            ylim(yl)
+            set(gca,'FontSize',9,'TickDir','out')
+            title(color_list{c,1},'Interpreter','none','FontSize',11)
+            if strcmp(color_all{c,1},'animal') == true
+                title('animal','FontSize',11)
+            end
+        end
+        xlabel(tl,sprintf('PC%d (%.0f%%)',prs(i,1),R.explained(prs(i,1))),'FontSize',13)
+        ylabel(tl,sprintf('PC%d (%.0f%%)',prs(i,2),R.explained(prs(i,2))),'FontSize',13)
+        title(tl,['All animals together, ' R.area ': ' num2str(nev) ' events of ' num2str(numel(R.animals)) ' animals (color limits: 2nd and 98th percentile)'],'FontSize',14)
+        if savecheck == 1
+            fname = sprintf('PCATest-%s-allAnimals-scatter-PC%d-PC%d.png',R.area,prs(i,1),prs(i,2));
+            exportgraphics(gcf,[all_dir '\' fname],'Resolution',200)
+            if close_figs == 1
+                close(gcf)
+            end
+        end
+    end
+end
+
+
+%% Data Visualization: Histograms and parallel analysis of all animals together
+for p = 1:nprb
+    if isempty(pcaAll{p}) == true
+        continue
+    end
+    R = pcaAll{p};
+    nf = numel(R.feats);
+    figbase = [all_dir '\PCATest-' R.area '-allAnimals'];
+
+    %4 features per row, each with its raw values (grey) and what goes into the PCA (blue) next to it
+    figure()
+    set(gcf,'Position',[20 40 1880 960]);
+    tl = tiledlayout(ceil(nf/4),8,'TileSpacing','compact','Padding','compact');
+    for f = 1:nf
+        for ba = 1:2
+            nexttile
+            if ba == 1
+                x = rawAll{p}(:,f);
+                zx = (x - mean(x))/std(x);
+                hcol = [0.6 0.6 0.6];
+                ttl = R.feats{f};
+            else
+                x = R.Z(:,f);
+                zx = x;
+                hcol = hues(1,:);
+                ttl = [R.ftrans{f} ' + z-score'];
+            end
+            histogram(x,30,'FaceColor',hcol,'EdgeColor','none','FaceAlpha',1)
+            title({ttl,sprintf('skew %.1f, max |z| %.1f',skewness(x),max(abs(zx)))},'Interpreter','none','FontSize',9)
+            set(gca,'FontSize',8,'TickDir','out','Box','off')
+        end
+    end
+    ylabel(tl,'events')
+    title(tl,[R.animal ' ' R.area ': features before (grey) and after (blue), ' num2str(R.n_events) ' events'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[figbase '-hist.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+
+    %variance of each component against the shuffles
+    figure()
+    plot(R.latent,'.-','Color',hues(1,:),'MarkerSize',18,'LineWidth',1.5)
+    hold on
+    plot(R.pa95,'--','Color',[0.4 0.4 0.4],'LineWidth',1.5)
+    xline(R.npc_pa + 0.5,'k:','LineWidth',1.5)
+    hold off
+    legend({'events','95th percentile of the shuffles','kept: left of this line'},'Box','off')
+    xlabel('component')
+    ylabel('variance')
+    xlim([0.5 nf + 0.5])
+    set(gca,'FontSize',13,'TickDir','out','Box','off')
+    title({[R.animal ' ' R.area ': ' num2str(R.npc_pa) ' components kept'],sprintf('together %.0f%% of the variance',sum(R.explained(1:R.npc_pa)))})
+    if savecheck == 1
+        exportgraphics(gcf,[figbase '-parallel.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Data Visualization: Scree plot, variance explained by each component of all animals together
+group_cols = [37 125 224; 242 166 0; 106 76 226; 0 138 23; 128 74 28; 220 50 60; 120 120 120]/255; %one per row of group_names
+if numel(group_names) > size(group_cols,1)
+    group_cols = lines(numel(group_names)); %you added groups
+end
+for p = 1:nprb
+    if isempty(pcaAll{p}) == true
+        continue
+    end
+    R = pcaAll{p};
+    nf = numel(R.feats);
+    cumvar = cumsum(R.explained);
+    n90 = find(cumvar >= 90,1); %components needed for 90% of the variance
+    contrib = R.loadings.^2.*R.explained'; % [features x components] % of the variance, each column adds up to its component
+
+    %every feature gets a shade of its group's color, dark to light
+    fcol = zeros(nf,3);
+    for g = unique(R.fgroup)
+        gf = find(R.fgroup == g);
+        shade = linspace(-0.35,0.6,numel(gf)); %negative = towards black, positive = towards white
+        if isscalar(gf) == true
+            shade = 0;
+        end
+        for i = 1:numel(gf)
+            fcol(gf(i),:) = group_cols(g,:)*(1 - abs(shade(i))) + max(shade(i),0);
+        end
+    end
+    figure()
+    set(gcf,'Position',[20 40 1880 900]);
+    tl = tiledlayout(1,3,'TileSpacing','compact','Padding','compact');
+
+    %each component, split into what every feature brings in
+    nexttile([1 2])
+    b = bar(contrib','stacked','EdgeColor','w','BarWidth',0.9);
+    for f = 1:nf
+        b(f).FaceColor = fcol(f,:);
+    end
+    hold on
+    for k = 1:nf
+        ybot = 0;
+        for f = 1:nf
+            if contrib(f,k) >= 0.4 %a number doesn't fit in smaller ones
+                tcol = 'w';
+                if fcol(f,:)*[0.3; 0.59; 0.11] > 0.55
+                    tcol = 'k'; %on the light colors
+                end
+                text(k,ybot + contrib(f,k)/2,num2str(f),'HorizontalAlignment','center','FontSize',8,'Color',tcol)
+            end
+            ybot = ybot + contrib(f,k);
+        end
+        text(k,ybot + 0.2,sprintf('%.1f%%',R.explained(k)),'HorizontalAlignment','center','VerticalAlignment','bottom','FontSize',10,'FontWeight','bold')
+    end
+    xline(R.npc_pa + 0.5,'k:','LineWidth',1.5)
+
+    %legend with the group names as headings (empty points, so they have no color box)
+    hl = gobjects(1,0);
+    names = {};
+    for g = unique(R.fgroup)
+        for f = find(R.fgroup == g)
+            hl(end+1) = b(f); %#ok<SAGROW>
+            names{end+1} = [num2str(f) '  ' strrep(R.feats{f},'_','\_')]; %#ok<SAGROW>
+        end
+        hl(end+1) = plot(NaN,NaN,'LineStyle','none','Marker','none'); %#ok<SAGROW>
+        names{end+1} = ['\bf' group_names{g}]; %#ok<SAGROW>
+    end
+    hold off
+    lg = legend(hl,names,'Box','off','Location','northeast','FontSize',11);
+    lg.Direction = 'reverse'; %same order as in the bars
+    xlabel('component')
+    ylabel('variance explained (%)')
+    xticks(1:nf)
+    xlim([0.4 nf + 0.6])
+    ylim([0 max(R.explained)*1.08])
+    set(gca,'FontSize',13,'TickDir','out','Box','off')
+    title('split by feature (squared loading x variance of the component)')
+
+    %added up
+    nexttile
+    plot(cumvar,'.-','Color',hues(1,:),'MarkerSize',18,'LineWidth',1.5)
+    hold on
+    yline(90,'--','90%','Color',[0.4 0.4 0.4],'LineWidth',1.5,'LabelHorizontalAlignment','left','FontSize',12)
+    xline(R.npc_pa + 0.5,'k:','kept: left of this line','LineWidth',1.5,'LabelVerticalAlignment','bottom','FontSize',12)
+    hold off
+    xlabel('component')
+    ylabel('variance explained, added up (%)')
+    xlim([0.4 nf + 0.6])
+    ylim([0 100])
+    set(gca,'FontSize',13,'TickDir','out','Box','off')
+    title(sprintf('%d components for 90%%, the %d kept ones explain %.0f%%',n90,R.npc_pa,cumvar(R.npc_pa)))
+    title(tl,['All animals together, ' R.area ', ' num2str(R.n_events) ' events'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[all_dir '\PCATest-' R.area '-allAnimals-scree.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Data Visualization: Heatmap of features and everything else vs components, all animals together
+for p = 1:nprb
+    if isempty(pcaAll{p}) == true
+        continue
+    end
+    R = pcaAll{p};
+    nf = numel(R.feats);
+    npc = R.npc_show;
+
+    %same column positions in both panels, and the same height for every row
+    wcol = min(0.075,0.5/npc);
+    hrow = 0.77/(nf + nmeta);
+    ytop = 0.86 - nf*hrow; %bottom edge of the top panel
+    xshare = 0.17 + npc*wcol + 0.015; %extra column
+    xbar = min(xshare + wcol + 0.2,0.92); %colorbars, right of the group names
+    figure()
+    set(gcf,'Position',[40 40 1150 960]);
+
+    %top: Pearson r of each feature with each component
+    axes('Position',[0.17 ytop npc*wcol nf*hrow]);
+    imagesc(R.r_feat(:,1:npc))
+    colormap(gca,bwr)
+    clim([-1 1])
+    for k = 1:npc
+        for f = 1:nf
+            tcol = 'k';
+            if abs(R.r_feat(f,k)) >= 0.6
+                tcol = 'w'; %on the dark cells
+            end
+            text(k,f,sprintf('%.2f',R.r_feat(f,k)),'HorizontalAlignment','center','FontSize',8,'Color',tcol)
+        end
+        lbl = {['PC' num2str(k)],sprintf('%.0f%%',R.explained(k))};
+        if k <= R.npc_pa
+            lbl{end+1} = 'kept'; %#ok<SAGROW>
+        else
+            lbl{end+1} = '-'; %#ok<SAGROW>
+        end
+        text(k,0.4,lbl,'HorizontalAlignment','center','VerticalAlignment','bottom','FontSize',9,'FontWeight','bold')
+    end
+    for f = 2:nf
+        if R.fgroup(f) ~= R.fgroup(f-1)
+            yline(f - 0.5,'k','LineWidth',1.5,'Alpha',1) %between groups
+        end
+    end
+    xticks([])
+    yticks(1:nf)
+    yticklabels(R.feats)
+    set(gca,'TickLabelInterpreter','none','FontSize',9,'TickLength',[0 0])
+    cb = colorbar('Position',[xbar ytop 0.015 nf*hrow]);
+    cb.Label.String = 'Pearson r, feature with PC score';
+
+    %extra column: how much of each feature is in the kept components
+    axes('Position',[xshare ytop wcol nf*hrow]);
+    imagesc(R.share_kept)
+    colormap(gca,blues)
+    clim([0 1])
+    for f = 1:nf
+        tcol = 'k';
+        if R.share_kept(f) >= 0.6
+            tcol = 'w';
+        end
+        text(1,f,sprintf('%.2f',R.share_kept(f)),'HorizontalAlignment','center','FontSize',8,'Color',tcol)
+    end
+    text(1,0.4,{'share in','kept PCs'},'HorizontalAlignment','center','VerticalAlignment','bottom','FontSize',9,'FontWeight','bold')
+    for g = unique(R.fgroup)
+        gf = find(R.fgroup == g);
+        text(1.65,mean(gf),group_names{g},'FontSize',10,'FontWeight','bold')
+        if gf(1) > 1
+            yline(gf(1) - 0.5,'k','LineWidth',1.5,'Alpha',1)
+        end
+    end
+    set(gca,'XTick',[],'YTick',[])
+
+    %bottom: what the PCA didn't see
+    axes('Position',[0.17 0.05 npc*wcol nmeta*hrow]);
+    h = imagesc(R.metaFrac(:,1:npc));
+    set(h,'AlphaData',isnan(R.metaFrac(:,1:npc)) == false) %blank = only one value
+    colormap(gca,blues)
+    clim([0 1])
+    for k = 1:npc
+        for m = 1:nmeta
+            if isnan(R.metaFrac(m,k)) == false
+                tcol = 'k';
+                if R.metaFrac(m,k) >= 0.6
+                    tcol = 'w';
+                end
+                text(k,m,sprintf('%.2f',R.metaFrac(m,k)),'HorizontalAlignment','center','FontSize',8,'Color',tcol)
+            end
+        end
+    end
+    yline(sum(strcmp(meta_all(:,2),'cat')) + 0.5,'k','LineWidth',1.5,'Alpha',1) %categories above, numbers below
+    xticks([])
+    yticks(1:nmeta)
+    yticklabels(meta_all(:,1))
+    set(gca,'TickLabelInterpreter','none','FontSize',9,'TickLength',[0 0])
+    cb = colorbar('Position',[xbar 0.05 0.015 nmeta*hrow]);
+    cb.Label.String = 'fraction of the PC score explained';
+    text(npc + 0.7,mean([1 nmeta]),{'not in the PCA','','above the line:','between-group / total','sum of squares','','below the line:','squared Spearman r','','blank = only one value'},'FontSize',9)
+    sgtitle([R.animal ' ' R.area ', ' num2str(R.n_events) ' events'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[all_dir '\PCATest-' R.area '-allAnimals-heatmap.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Data Visualization: Are the combined components in every animal?
+for p = 1:nprb
+    if isempty(pcaAll{p}) == true
+        continue
+    end
+    R = pcaAll{p};
+    nw = numel(R.animals);
+    figure()
+    set(gcf,'Position',[40 40 1300 800]);
+    tl = tiledlayout(1,2,'TileSpacing','compact');
+    for i = 1:2
+        if i == 1
+            S = R.simDrop(:,1:R.npc_show);
+            K = R.rankDrop(:,1:R.npc_show);
+            ttl = 'combined PCA again without this animal';
+        else
+            S = R.simOwn(:,1:R.npc_show);
+            K = R.rankOwn(:,1:R.npc_show);
+            ttl = 'this animal''s own PCA';
+        end
+        nexttile
+        imagesc(S)
+        colormap(gca,blues)
+        clim([0 1])
+        for k = 1:R.npc_show
+            for j = 1:nw
+                tcol = 'k';
+                if S(j,k) >= 0.6
+                    tcol = 'w';
+                end
+                text(k,j,sprintf('%.2f (PC%d)',S(j,k),K(j,k)),'HorizontalAlignment','center','FontSize',9,'Color',tcol)
+            end
+        end
+        xticks(1:R.npc_show)
+        xticklabels(compose('PC%d',1:R.npc_show))
+        yticks(1:nw)
+        yticklabels(R.animals)
+        set(gca,'TickLabelInterpreter','none','FontSize',11,'TickLength',[0 0])
+        title(ttl,'FontSize',12)
+    end
+    cb = colorbar;
+    cb.Layout.Tile = 'east';
+    cb.Label.String = '|cosine similarity| of the loadings';
+    xlabel(tl,'component of the combined PCA (in brackets: PC number of its match)','FontSize',12)
+    title(tl,['All animals together, ' R.area ': do the components come back?'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[all_dir '\PCATest-' R.area '-allAnimals-repeatability.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Data Visualization: Leave out, all animals together
+for p = 1:nprb
+    if isempty(pcaAll{p}) == true
+        continue
+    end
+    R = pcaAll{p};
+    figure()
+    set(gcf,'Position',[40 40 1300 700]);
+    tl = tiledlayout(1,2,'TileSpacing','compact');
+    for i = 1:2
+        LR = sortrows(R.leaveReport(R.leaveReport.is_group == (i == 2),:),'r_dist','descend'); %barh starts at the bottom, so the biggest change ends up on top
+        nexttile
+        barh(LR.r_dist,'FaceColor',hues(1,:),'EdgeColor','none')
+        for j = 1:height(LR)
+            text(max(LR.r_dist(j),0) + 0.01,j,sprintf('%.2f',LR.r_dist(j)),'FontSize',10)
+        end
+        yticks(1:height(LR))
+        yticklabels(LR.left_out)
+        xlim([min([0; LR.r_dist]) 1.1])
+        set(gca,'TickLabelInterpreter','none','FontSize',12,'TickDir','out','Box','off')
+        if i == 1
+            title('one feature left out')
+        else
+            title('one group left out')
+        end
+    end
+    xlabel(tl,'Spearman r of the distances between events, with vs without (1 = nothing changed)','FontSize',13)
+    title(tl,[R.animal ' ' R.area ', first ' num2str(R.npc_show) ' components'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[all_dir '\PCATest-' R.area '-allAnimals-leaveout.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Post-run report: all animals together
+for p = 1:nprb
+    if isempty(pcaAll{p}) == true
+        continue
+    end
+    R = pcaAll{p};
+    disp(['All animals together, ' R.area ': ' num2str(R.npc_pa) ' components kept, ' sprintf('%.0f%%',sum(R.explained(1:R.npc_pa))) ' of the variance'])
+    disp(R.bootReport(1:R.npc_show,:))
+    if savecheck == 1
+        disp(['  oscillation_pcaViewer(''' all_dir '\PCATest-' R.area '-allAnimals.mat'')'])
     end
 end
