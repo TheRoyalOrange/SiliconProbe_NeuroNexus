@@ -105,7 +105,8 @@
 %
 % NOTE (choices made while coding + inferred data contracts):
 %   - Stops with one list of every missing value, and every 0 or less in a logged feature.
-%     other_overlap is always missing if Features ran on only one probe.
+%     other_overlap would always be missing there if Features ran on only one probe
+%     (only tracked now, so that doesn't stop anything).
 %   - Unlike Classification: plain log10 (no floor at 1, except floor1_feats) and z-score
 %     instead of median / IQR.
 %   - Matching (bootstraps and animals) uses all components, not only the kept ones, so a
@@ -162,7 +163,7 @@ close_figs = 1;
 %   'asinh' = asinh(x / median of the nonzero |x|), log-like but keeps the sign
 %   'none'  = as is
 %check the choices against the histograms
-group_names = {'Timing and shape','Spatial','Amplitude','Frequency','Travel and correlation','Coherence','Other probe'};
+group_names = {'Timing and shape','Spatial','Amplitude','Frequency','Travel and correlation','Coherence'};
 feat_list = { ...
     'dur_ms'              1  'log'
     %'iei_ms'              1  'log'  <- left out 2026-12-24: goes with nothing else, made up a component by itself. Still in meta_list
@@ -182,12 +183,12 @@ feat_list = { ...
     'coh_between_8_20'    6  'none'
     'coh_within100_25_45' 6  'none'
     'coh_between_25_45'   6  'none'
-    'other_overlap'       7  'none'
+    %'other_overlap'       7  'none' <- left out 2026-12-28: about the other probe, not the event itself. Still in meta_list
     };
 floor1_feats = {'iei_ms'}; %values under 1 get set to 1 before the log. Not for the others, it would flatten frac_ch
 
 %turn the spectral features down so the group of them doesn't outvote the rest?
-spec_weight = 1;
+spec_weight = 0; %off since 2026-12-28, every feature counts the same
     % 0 = no, every feature counts the same
     % 1 = yes, each one gets divided by sqrt(number of spectral features), like Classification does
 spec_feats = {'peak_hz','bandpow_4_8','bandpow_55_80','bandpow_8_20','bandpow_25_45'};
@@ -201,6 +202,7 @@ meta_list = { ...
     'single_shank'         'cat'
     'onset_ms'             'num'
     'iei_ms'               'num'
+    'other_overlap'        'num'
     'curvature'            'num'
     't_centroid'           'num'
     'n_shanks'             'num'
@@ -810,7 +812,11 @@ for p = 1:nprb
                 val = R.meta.(color_list{c,1})(mix);
                 hold on
                 if strcmp(color_list{c,2},'cat') == true
-                    [g,gname] = findgroups(string(val));
+                    if iscategorical(val) == false
+                        val = categorical(val); %numbers stay in number order, 10 comes after 9
+                    end
+                    g = double(val);
+                    gname = categories(val);
                     ng = numel(gname);
                     gcol = parula(ng); %same palette as the numbers, one step per category
                     scatter(x,y,10,gcol(g,:),'filled')

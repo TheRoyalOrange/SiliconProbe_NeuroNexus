@@ -124,11 +124,10 @@ ignore_settings = {'probes','v1_prb','s1_prb','MUA','mua_band','MUAthresh','mua_
 thr_settings = {'detect_lo_mad','detect_pk_mad','z_thr'}; %and these are the ones being tested
 
 %%%Features%%%
-%column, group, axis label, bins (groups 1-8 of feat_list in OscillationEvents_FeatureCheck)
-n_clust_groups = 7; %groups after this one aren't clustered
+%column, group, axis label, bins (groups 1-7 of feat_list in OscillationEvents_FeatureCheck)
+n_clust_groups = 6; %groups after this one aren't clustered
 feat_list = { ...
     'dur_ms'              1  'duration (ms)'                          'log'
-    'iei_ms'              1  'time since previous event (ms)'         'log'
     't_crest'             1  'max / rms over time (1 = flat)'         'lin'
     'frac_ch'             2  'fraction of active channels'            'unit'
     'spatial_crest'       2  'max / rms over channels (1 = even)'     'lin'
@@ -145,17 +144,18 @@ feat_list = { ...
     'coh_between_8_20'    6  'next shank, 8-20 Hz coherence'          'unit'
     'coh_within100_25_45' 6  'same shank, 25-45 Hz coherence'         'unit'
     'coh_between_25_45'   6  'next shank, 25-45 Hz coherence'         'unit'
-    'other_overlap'       7  'fraction covered by other probe'        'unit'
     %tracked only
-    't_centroid'          8  'centroid (0 = onset, 1 = offset)'       'unit'
-    'n_shanks'            8  'shanks'                                 1
-    'foot_depth_mm'       8  'depth footprint (mm)'                   0.1
-    'n_init_shanks'       8  'shanks starting together'               1
-    'bandpow_8_13'        8  '8-13 Hz, log10(event / quiet)'          'lin'
-    'bandpow_13_30'       8  '13-30 Hz, log10(event / quiet)'         'lin'
-    'bandpow_30_45'       8  '30-45 Hz, log10(event / quiet)'         'lin'
-    'recruit_speed_mm_ms' 8  'speed (mm/ms, + = to higher shanks)'    'lin'
-    'curvature'           8  'curvature (+ = middle shanks first)'    'lin'
+    'iei_ms'              7  'time since previous event (ms)'         'log' %out since 2026-12-24, goes with nothing else and made up a component by itself
+    'other_overlap'       7  'fraction covered by other probe'        'unit' %out since 2026-12-28, about the other probe and not the event itself
+    't_centroid'          7  'centroid (0 = onset, 1 = offset)'       'unit'
+    'n_shanks'            7  'shanks'                                 1
+    'foot_depth_mm'       7  'depth footprint (mm)'                   0.1
+    'n_init_shanks'       7  'shanks starting together'               1
+    'bandpow_8_13'        7  '8-13 Hz, log10(event / quiet)'          'lin'
+    'bandpow_13_30'       7  '13-30 Hz, log10(event / quiet)'         'lin'
+    'bandpow_30_45'       7  '30-45 Hz, log10(event / quiet)'         'lin'
+    'recruit_speed_mm_ms' 7  'speed (mm/ms, + = to higher shanks)'    'lin'
+    'curvature'           7  'curvature (+ = middle shanks first)'    'lin'
     };
 
 %%%nothing else to fill in%%%
