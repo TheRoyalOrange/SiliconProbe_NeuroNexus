@@ -96,7 +96,12 @@ reset_view
         val = R.meta.(color_list{c,1});
         hold(ax,'on')
         if strcmp(color_list{c,2},'cat') == true
-            [g,gname] = findgroups(string(val));
+            if iscategorical(val) == false
+                val = categorical(val); %numbers stay in number order, 10 comes after 9
+            end
+            val = removecats(val); %only the ones that are there
+            g = double(val);
+            gname = categories(val);
             gcol = parula(numel(gname)); %same palette as the numbers, one step per category
             h = scatter3(ax,X(:,1),X(:,2),X(:,3),18,gcol(g,:),'filled');
             hl = gobjects(1,numel(gname)); %empty points for the legend
