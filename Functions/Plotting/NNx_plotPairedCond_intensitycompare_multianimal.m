@@ -65,10 +65,9 @@
 %     column 1 = condition A, column 2 = condition B, named exactly as in Condition_Name, e.g.
 %       ["L_4" "LW_4"; "L_8" "LW_8"; "L_12" "LW_12"; "L_15" "LW_15"]   (light intensities)
 %       ["W_1" "LW_1"; "W_2" "LW_2"]                                     (whisker intensities, say)
-%     omitted/empty = two list dialogs (multiple selection) of the chosen animals' conditions in
-%     that region (after the trial filter): first the column-1 conditions, then the same number
-%     of column-2 conditions; they are paired in list order (sorted by name prefix, then by the
-%     trailing number, so L_4 comes before L_12). Error only if none of the conditions has rows
+%     omitted/empty = dialogs: pick A and B one pair at a time from the chosen animals' conditions
+%     in that region (after the trial filter), then type the order of the pairs (top to bottom).
+%     Error only if none of the conditions has rows
 %   features (string array, optional) - measure columns, one figure each; omitted/empty =
 %     list dialog (multiple) of the measure columns with data
 %   stimlabels (string array, 1 x 2, optional) - ShankLabels for row 1 columns 2-3; default
@@ -200,18 +199,42 @@ T = T(T.Region == region, :);
 %condLW = "LW_" + intensities;
 condpresent = unique(T.Condition_Name);
 if nargin < 4 || isempty(condpairs)
-    %sort by name prefix, then by the trailing number, so L_4, L_8, L_12, L_15 (not L_12, L_15, L_4, L_8)
-    condnum = str2double(regexp(condpresent,'[\d.]+$','match','once')); %NaN if no trailing number
-    condpre = regexprep(condpresent,'_?[\d.]+$','');
-    [~,ord] = sortrows(table(condpre(:),condnum(:)));
+    %dialog list: same kind of name together, then by the first number in the name (L_4, L_8, L_12, ...)
+    condnum = str2double(regexp(condpresent,'[\d.]+','match','once')); %NaN if no number
+    condkind = regexprep(condpresent,'[\d.]+','#','once');
+    [~,ord] = sortrows(table(condkind(:),condnum(:)));
     condlist = condpresent(ord);
-    [selA,ok] = listdlg('ListString',cellstr(condlist),'SelectionMode','multiple', ...
-        'PromptString',{'Column 1 (condition A), one per figure row:','(rows go in list order)'},'ListSize',[300 300]);
-    assert(ok && ~isempty(selA), 'No column-1 condition selected')
-    [selB,ok] = listdlg('ListString',cellstr(condlist),'SelectionMode','multiple', ...
-        'PromptString',{sprintf('Column 2 (condition B): pick %d,',numel(selA)),'paired with column 1 in list order'},'ListSize',[300 300]);
-    assert(ok && numel(selB) == numel(selA), 'Pick the same number of column-2 conditions as column-1 conditions (%d)', numel(selA))
-    condpairs = [condlist(selA(:)) condlist(selB(:))];
+    %pick one pair at a time (A, then B) until the user is done
+    condpairs = strings(0,2);
+    addpair = 1;
+    while addpair == 1
+        pr = size(condpairs,1) + 1; %pair being picked
+        [selA,ok] = listdlg('ListString',cellstr(condlist),'SelectionMode','single', ...
+            'PromptString',sprintf('Pair %d: condition A (column 1)', pr),'ListSize',[300 300]);
+        assert(ok && ~isempty(selA), 'No condition A selected for pair %d', pr)
+        [selB,ok] = listdlg('ListString',cellstr(condlist),'SelectionMode','single', ...
+            'PromptString',sprintf('Pair %d: condition B, to compare with %s', pr, condlist(selA)),'ListSize',[300 300]);
+        assert(ok && ~isempty(selB), 'No condition B selected for pair %d', pr)
+        condpairs(pr,:) = [condlist(selA) condlist(selB)];
+        pairlist = (1:pr)' + ":  " + condpairs(:,1) + " vs " + condpairs(:,2); %numbered pairs so far
+        answer = questdlg([{'Pairs so far:'}; cellstr(pairlist)], 'Condition pairs', 'Add another pair', 'Done', 'Done');
+        addpair = strcmp(answer,'Add another pair');
+    end
+    %then set their order in the figure, top to bottom (asked again until every pair is used once; Cancel = as picked)
+    ishsokay = pr == 1; %one pair has no order
+    while ishsokay == 0
+        %one text with line breaks (inputdlg would make a separate box for each cell)
+        answer = inputdlg(char(strjoin(["Order of the pairs, top to bottom (e.g. 2 1 3):"; pairlist], newline)), ...
+            'Order the pairs', [1 50], {num2str(1:pr)});
+        if isempty(answer)
+            break
+        end
+        pairorder = str2num(answer{1}); %#ok<ST2NM> (several numbers)
+        if isequal(sort(pairorder(:)'), 1:pr)
+            condpairs = condpairs(pairorder,:);
+            ishsokay = 1;
+        end
+    end
 end
 condpairs = string(condpairs);
 assert(size(condpairs,2) == 2, 'condpairs must be nPairs x 2 (column 1 = condition A, column 2 = condition B)')
