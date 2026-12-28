@@ -21,12 +21,23 @@ start of every Claude Code session in this repo.
 ## Repository structure & pipeline order
 
 1. `PreProcessing_StimData/` — raw data → trial-aligned/epoched data and general experiment info, plus plots for visualization
-2. The pipeline then forks into two independent analysis branches, each
-   answering a different follow-up question — either or both may be run
-   on the preprocessed output, and neither depends on the other:
+2. The pipeline then forks into three independent analysis branches, each
+   answering a different follow-up question — any of them may be run
+   on the preprocessed output, and none depends on the others:
    - `Functional_Connectivity/` — connectivity measures such as ITPC per animal/session. 
    - `Summarize_MultiAnimal/` — cross-animal/condition aggregation and summary. This data is output as csv to plot with R
-3. `SpikeSorting/` — separate branch from raw data: `NNx_SpikeSorting.ipynb` (Python/SpikeInterface)
+   - `StochRes/` — stochastic resonance: does whisker input act as "noise" that changes V1's light response?
+     Single- and multi-animal scripts on the LFP and MUA (L vs LW, whisker-only, Normal vs TTX, state effects)
+3. `OscillationEvents/` — separate branch from the raw recordings (needs only `ProbeInfo` with
+   `Ch_Remove` from step 1): detects spontaneous oscillation events and describes them.
+   - `oshkosh_detect_funct.m` detects the events; `OscillationEvents_Features.m` runs it on one animal's
+     recordings and saves one row of features per event. Run Features first: `OscillationEvents_PCATest.m`,
+     `OscillationEvents_Classification.m` and `OscillationEvents_StimSplit_multianimal.m` load its results
+   - `OscillationEvents_StimPrePost.m` runs the detection itself, so it doesn't need Features
+   - `ReleventFuncs/` — helper functions (event viewer, 3D PCA viewer, shank travel). This folder and
+     `OscillationEvents/` must both be on the MATLAB path; `NNx_editProbeInfo_ChLabel_SponData.m` uses them too
+   - `Justfortesting/` — test scripts, git-ignored (local only)
+4. `SpikeSorting/` — separate branch from raw data: `NNx_SpikeSorting.ipynb` (Python/SpikeInterface)
    sorts raw recordings into units (Kilosort4, Lupin, etc.), curates them, and writes spike trains,
    Phy output and condition info that the MATLAB scripts in that folder read. Only the notebook is
    tracked in git; the rest of the folder (raw data, sorter output, older scripts) is git-ignored.
