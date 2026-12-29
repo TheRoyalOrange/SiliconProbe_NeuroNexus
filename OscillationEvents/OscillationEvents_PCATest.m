@@ -1,9 +1,9 @@
 %% OscillationEvents_PCATest.m
 %
-% Description: What do the clustering features do in a PCA, before any clustering? Helps
-%   decide whether to take more of them out. Only loads what OscillationEvents_Features
-%   saved, no clustering, and changes nothing that's already saved. Every animal and
-%   probe gets its own PCA:
+% Description: What do the clustering features do in a PCA, and do the events form groups in
+%   it? Helps decide whether to take more features out. Only loads what
+%   OscillationEvents_Features saved, and doesn't change it. Every animal and probe gets
+%   its own PCA:
 %     1. prepare: transform each feature (feat_list), then z-score it. Histograms of
 %        before and after, to spot extreme values
 %     2. PCA + parallel analysis: a component is kept if its variance is above the 95th
@@ -19,6 +19,11 @@
 %     7. all animals together: one PCA on every event of every animal (per probe), with the
 %        same checks and figures, to see whether the animals and recordings overlap. Also:
 %        do its components come back without one of the animals, and in each one's own PCA?
+%     8. Gaussian mixture on the kept components of 7 (clust_areas only): the lowest BIC picks
+%        the number of groups, 1 = no groups. Followup per animal: does its own fit find the
+%        same groups, do groups fitted on the other animals predict it better than one
+%        group, and how many of its events are in each group. Loads the saved file of 7, so
+%        it also runs with only the Setup section before it
 %   oscillation_pcaViewer(<saved file>) then opens the events in 3D.
 %
 % Inputs:
@@ -39,6 +44,8 @@
 %     heatmap / the scatter colors, 'cat' (categories, in color_list also counts) or
 %     'num' (numbers)
 %   n_pa, npc_min, npair_pc, n_boot, max_dist_ev, rng_seed, ignore_settings - see setup
+%   clust_areas (cell of strings) - which of prb_names get the Gaussian mixture
+%   Kmax, gmm_reps, gmm_reg, n_ari, post_min, n_bins - see setup
 %   Loaded per animal from <save_directory>\OscillationEvents\<animal>\<animal>-EventFeatures.mat:
 %     eventFeatures (cell, 1 x probes) - table per probe, one row per event. Columns
 %       used: onset_ms (ms, NaN = no z_thr crossing), condition (string), file, and every
@@ -90,6 +97,22 @@
 %     with the repeat number off and one spelling), .animals (cell) - who is in it.
 %     .simDrop, .rankDrop, .simOwn, .rankOwn [animals x components] - |cosine similarity| and
 %     PC number of the best match, in the combined PCA without that animal / in its own PCA
+%   gmmAll (cell, 1 x clust_areas) - struct of the Gaussian mixture. Events in the rows of
+%     pcaAll .scores, groups numbered by size (1 = biggest):
+%       .area, .animals, .npc (components used), .K (groups), .bic [1 x Kmax]
+%       .gm (gmdistribution) - the pooled fit
+%       .p_group [events x K] - probability of being in each group. .group, .p_max
+%         [events x 1] - the most likely group and its probability
+%       .pair [1 x 2] - the two PCs that separate the groups best
+%       .feats, .groupZ [features x K] - mean z-score of each feature, weighted by p_group
+%       .age (days, from the name), .n_events [1 x animals], .frac [animals x K] - mean p_group
+%       .gm_own {1 x animals} - fit on one animal, groups in the order of the pooled ones
+%       .ari [1 x animals] - adjusted Rand index of that fit with .group. .ari_range
+%         [2 x animals] - 5th and 95th percentile with as many random pooled events
+%       .ll_gain [1 x animals] - log-likelihood per event of the left-out animal, K groups
+%         minus one. This and .ari are NaN if K = 1
+%       .n_noconv (fits that didn't converge), .meta, .ev_row (like pcaAll), .settings_gmm
+%   gmmReport (cell, 1 x clust_areas) - table, one row per animal, [] if K = 1
 %   Saved (savecheck = 1), a new run overwrites the old one:
 %     <res_dir>\<animal>\<animal>-PCATest-<area>.mat (the fields of pcaRes as variables)
 %       and PNGs: -hist, -parallel, -heatmap, -scatter-PC<x>-PC<y>, -leaveout
@@ -97,11 +120,14 @@
 %       PCATest-<area>-animals-matchedToFirst, -animals-matchedPairwise, -leaveout
 %     <res_dir>\all_animals\PCATest-<area>-allAnimals.mat (pcaAll) and PNGs: -hist, -parallel,
 %       -scree, -heatmap, -scatter-PC<x>-PC<y>, -repeatability, -leaveout
+%       and PCATest-<area>-allAnimals-GMM.mat (the fields of gmmAll as variables) and
+%       PNGs: -GMM-density, -GMM-chooseK, -GMM-animals, -GMM-membership, -GMM-features,
+%       -GMM-checks (the last three only if K > 1)
 %       (all_animals_eqfreqs instead of all_animals if spec_weight = 0)
 %
 % Dependencies: OscillationEvents_Features.m (run on every animal, same version and
 %   settings), Statistics and Machine Learning Toolbox (pca, pdist, corr, prctile,
-%   tiedrank, skewness), matchpairs (R2019a or newer).
+%   tiedrank, skewness, fitgmdist), matchpairs (R2019a or newer).
 %
 % NOTE (choices made while coding + inferred data contracts):
 %   - Stops with one list of every missing value, and every 0 or less in a logged feature.
@@ -123,6 +149,12 @@
 %     weigh more. Its PCs are not the PCs of the single animals.
 %   - cond_tidy takes a one-digit _<number> at the end for a repeat (light22_40 stays).
 %   - A feature dropped in one animal has loading 0 there when animals get compared.
+%   - The Gaussian mixture always uses the saved file: with savecheck = 0 that's the one of
+%     the last saved run. It needs at least 2 kept components and '-p<age>' in every name.
+%   - A mixture can also split one skewed cloud. The checks per animal don't rule that out
+%     (every animal can have the same skew), so look for a dip in -GMM-density.
+%   - The left-out animal did help make the PCs, only the mixture is fitted without it.
+%   - Group numbers go by size, so they can swap with new data. See -GMM-features.
 
 
 %% NEEDS INPUT FIRST: SET UP ANALYSIS INFO
@@ -132,7 +164,8 @@
 %THERE ARE VARIABLES IN THIS SECTION THAT YOU MUST MODIFY
 
 %Who is the data?
-animals = {'20260616-p7','20260820-p8','20260921-p8','20261011-p7'};
+animals = {'20260226-p12','20260411-p9','20260423-p12','20260616-p7','20260820-p8','20260921-p8','20261011-p7', ...
+    '20261127-p11_1','20261127-p11_2','20261129-p11_1','20261129-p11_2','20261130-p9','20261201-p10'};
 
 %Where are the OscillationEvents_Features results?
 save_directory = 'E:\Roy\Processed Silicon Probe Data';
@@ -236,6 +269,15 @@ npair_pc = 3; %scatter plots of every pair of the first this many components
 n_boot = 200; %bootstraps (events resampled)
 max_dist_ev = 2000; %use at most this many events for the distances between all of them
 rng_seed = 1; %same random numbers every run, so results repeat
+
+%%%Gaussian mixture on all animals together%%%
+clust_areas = {'V1'}; %which of prb_names? add 'S1' to do that one too
+Kmax = 4; %most groups to try, the lowest BIC picks one (1 = no groups)
+gmm_reps = 10; %every fit starts from this many random places, the best one is kept
+gmm_reg = 1e-3; %small number added to the variances so a group can't collapse on repeated events
+n_ari = 200; %random samples per animal for the expected ARI range (the slow part)
+post_min = 0.8; %events less sure than this about their group are grey in the scatter plots
+n_bins = 40; %bins per PC in the density plots
 
 %these settings may differ between animals: file paths, which probes ran, and what only changes the MUA, the stim split, the labels or the xcReport
 ignore_settings = {'files','probes','v1_prb','s1_prb','MUA','mua_band','MUAthresh','mua_base_ms','split_conds','ttx_tag','split_win_ms', ...
@@ -1684,5 +1726,489 @@ for p = 1:nprb
     disp(R.bootReport(1:R.npc_show,:))
     if savecheck == 1
         disp(['  oscillation_pcaViewer(''' all_dir '\PCATest-' R.area '-allAnimals.mat'')'])
+    end
+end
+
+
+%% Data Analysis: Gaussian mixture on the PCA of all animals together
+%only needs the Setup section and the saved -allAnimals.mat files, not the rest of this script
+all_dir = [res_dir '\all_animals'];
+if spec_weight == 0
+    all_dir = [res_dir '\all_animals_eqfreqs'];
+end
+narea = numel(clust_areas);
+gmmPCA = cell(1,narea); %the loaded PCA of each area
+gmmAll = cell(1,narea); %the clustering results
+gmopts = statset('MaxIter',1000);
+
+%adjusted Rand index of a table of counts, group in one fit x group in the other (1 = same groups, 0 = chance)
+comb2 = @(x) sum(x(:).*(x(:)-1)/2); %number of pairs in each count, summed
+ari = @(C) (comb2(C) - comb2(sum(C,2))*comb2(sum(C,1))/comb2(sum(C(:)))) / ...
+    ((comb2(sum(C,2)) + comb2(sum(C,1)))/2 - comb2(sum(C,2))*comb2(sum(C,1))/comb2(sum(C(:))));
+
+%warnings about fits that didn't converge would print hundreds of times, they get counted in n_noconv instead
+wids = {'stats:gmdistribution:FailedToConverge','stats:gmdistribution:FailedToConvergeReps'};
+for i = 1:numel(wids)
+    warning('off',wids{i})
+end
+for c = 1:narea
+    pca_file = [all_dir '\PCATest-' clust_areas{c} '-allAnimals.mat'];
+    if isfile(pca_file) == false
+        error(['No PCA of all animals for ' clust_areas{c} '. Run the sections above with savecheck = 1 first: ' pca_file])
+    end
+    R = load(pca_file);
+    gmmPCA{c} = R;
+    S = R.scores(:,1:R.npc_pa); % [events x kept components]
+    nev = size(S,1);
+    nw = numel(R.animals);
+    npc = size(S,2);
+    rng(rng_seed)
+
+    G = struct();
+    G.area = R.area;
+    G.animals = R.animals;
+    G.npc = npc;
+
+    %fit every K on the pooled events, the lowest BIC wins
+    disp(['PCATest: Gaussian mixture on ' R.area ', ' num2str(nev) ' events'])
+    fits = cell(1,Kmax);
+    G.bic = zeros(1,Kmax);
+    G.n_noconv = 0;
+    for K = 1:Kmax
+        fits{K} = fitgmdist(S,K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+        G.bic(K) = fits{K}.BIC;
+        G.n_noconv = G.n_noconv + (fits{K}.Converged == false);
+    end
+    [~,G.K] = min(G.bic); %1 = no groups
+    K = G.K;
+
+    %number the groups by size, 1 = the biggest
+    gm = fits{K};
+    [~,ord] = sort(gm.ComponentProportion,'descend');
+    G.gm = gmdistribution(gm.mu(ord,:),gm.Sigma(:,:,ord),gm.ComponentProportion(ord));
+    G.p_group = posterior(G.gm,S); % [events x K] soft membership
+    [G.p_max,G.group] = max(G.p_group,[],2);
+
+    %which pair of components separates the groups best? the one that gives the most events the same group as all components do
+    G.pair = [1 2];
+    if K > 1
+        prs = nchoosek(1:npc,2);
+        same = zeros(size(prs,1),1);
+        for i = 1:size(prs,1)
+            g2 = gmdistribution(G.gm.mu(:,prs(i,:)),G.gm.Sigma(prs(i,:),prs(i,:),:),G.gm.ComponentProportion); %same model, only these two components
+            same(i) = mean(cluster(g2,S(:,prs(i,:))) == G.group);
+        end
+        [~,i] = max(same);
+        G.pair = prs(i,:);
+    end
+
+    %what is each group? mean z-score of every feature, weighted by the membership
+    G.feats = R.feats;
+    G.groupZ = (R.Z'*G.p_group)./sum(G.p_group,1); % [features x K]
+
+    %followup per animal, doesn't change anything above
+    G.age = zeros(1,nw); %postnatal day, from the animal name
+    G.n_events = zeros(1,nw);
+    G.frac = zeros(nw,K); %fraction of the animal's events in each group
+    G.gm_own = cell(1,nw); %the animal's own fit, its groups in the order of the pooled ones
+    G.ari = nan(1,nw); %own fit vs pooled, NaN = only one group
+    G.ari_range = nan(2,nw); %5th and 95th percentile of the random samples
+    G.ll_gain = nan(1,nw); %left out: log-likelihood per event, K groups minus one
+    for j = 1:nw
+        disp(['PCATest: Gaussian mixture, checking ' R.animals{j}])
+        mine = R.meta.animal == R.animals{j};
+        nm = sum(mine);
+        G.n_events(j) = nm;
+        tok = regexp(R.animals{j},'-p(\d+)','tokens','once');
+        G.age(j) = str2double(tok{1});
+        G.frac(j,:) = mean(G.p_group(mine,:),1);
+
+        %own fit, only this animal's events
+        gm = fitgmdist(S(mine,:),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+        G.n_noconv = G.n_noconv + (gm.Converged == false);
+        C = accumarray([G.group(mine) cluster(gm,S(mine,:))],1,[K K]); % [pooled group x own group] events
+        M = sortrows(matchpairs(-C,1)); % [pooled group, own group] the pairs that share the most events
+        G.gm_own{j} = gmdistribution(gm.mu(M(:,2),:),gm.Sigma(:,:,M(:,2)),gm.ComponentProportion(M(:,2)));
+        if K == 1
+            continue %nothing to compare
+        end
+        G.ari(j) = ari(C);
+
+        %what ARI do you get with this many events from anywhere in the pool?
+        ari_rand = zeros(1,n_ari);
+        for i = 1:n_ari
+            evs = randperm(nev,nm);
+            gm = fitgmdist(S(evs,:),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+            G.n_noconv = G.n_noconv + (gm.Converged == false);
+            ari_rand(i) = ari(accumarray([G.group(evs) cluster(gm,S(evs,:))],1,[K K]));
+        end
+        G.ari_range(:,j) = prctile(ari_rand,[5 95]);
+
+        %leave this animal out: do K groups from the others predict its events better than one group?
+        gmK = fitgmdist(S(mine == false,:),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+        gm1 = fitgmdist(S(mine == false,:),1,'CovarianceType','full','RegularizationValue',gmm_reg);
+        G.n_noconv = G.n_noconv + (gmK.Converged == false);
+        [~,nllK] = posterior(gmK,S(mine,:)); %second output = negative log-likelihood of all the events
+        [~,nll1] = posterior(gm1,S(mine,:));
+        G.ll_gain(j) = (nll1 - nllK)/nm;
+    end
+
+    %to find the events back, rows like p_group
+    G.meta = R.meta;
+    G.ev_row = R.ev_row;
+    G.settings_gmm = struct('Kmax',Kmax,'gmm_reps',gmm_reps,'gmm_reg',gmm_reg,'n_ari',n_ari,'post_min',post_min,'rng_seed',rng_seed);
+    gmmAll{c} = G;
+    if savecheck == 1
+        save([all_dir '\PCATest-' G.area '-allAnimals-GMM'],'-struct','G');
+    end
+end
+for i = 1:numel(wids)
+    warning('on',wids{i})
+end
+
+
+%% Data Visualization: Gaussian mixture, pooled density and choice of K
+clust_cols = [37 125 224; 244 114 48; 0 184 148; 242 166 0; 238 127 172; 0 138 23; 106 76 226; 236 70 71]/255; %one per group
+if Kmax > size(clust_cols,1)
+    clust_cols = lines(Kmax);
+end
+greys = interp1([0 1],[1 1 1; 0.1 0.1 0.1],linspace(0,1,256)); %white = no events
+for c = 1:narea
+    R = gmmPCA{c};
+    G = gmmAll{c};
+    S = R.scores(:,1:G.npc);
+    npc = G.npc;
+    figbase = [all_dir '\PCATest-' G.area '-allAnimals-GMM'];
+
+    %histograms on the diagonal, density of every pair below it. No model in here
+    figure()
+    set(gcf,'Position',[40 40 1250 960]);
+    tl = tiledlayout(npc,npc,'TileSpacing','compact','Padding','compact');
+    for r = 1:npc
+        for k = 1:r
+            nexttile((r-1)*npc + k)
+            xe = linspace(min(S(:,k)),max(S(:,k)),n_bins + 1);
+            if r == k
+                histogram(S(:,k),xe,'FaceColor',[0.5 0.5 0.5],'EdgeColor','none','FaceAlpha',1)
+                ylabel('events')
+            else
+                ye = linspace(min(S(:,r)),max(S(:,r)),n_bins + 1);
+                N = histcounts2(S(:,k),S(:,r),xe,ye);
+                imagesc((xe(1:end-1) + xe(2:end))/2,(ye(1:end-1) + ye(2:end))/2,N')
+                axis xy
+                colormap(gca,greys)
+                ylim(ye([1 end]))
+                if k == 1
+                    ylabel(sprintf('PC%d (%.0f%%)',r,R.explained(r)))
+                end
+            end
+            xlim(xe([1 end]))
+            if r == npc
+                xlabel(sprintf('PC%d (%.0f%%)',k,R.explained(k)))
+            end
+            set(gca,'FontSize',10,'TickDir','out','Box','off')
+        end
+    end
+    title(tl,['All animals together, ' G.area ': density of ' num2str(size(S,1)) ' events (darker = more, each panel its own scale)'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[figbase '-density.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+
+    %how many groups?
+    figure()
+    set(gcf,'Position',[40 40 1100 500]);
+    tl = tiledlayout(1,2,'TileSpacing','compact');
+    nexttile
+    plot(1:Kmax,G.bic,'.-','Color',[0.4 0.4 0.4],'MarkerSize',18,'LineWidth',1.5)
+    hold on
+    plot(G.K,G.bic(G.K),'o','Color',clust_cols(2,:),'MarkerSize',14,'LineWidth',2)
+    hold off
+    xlabel('number of groups (K)')
+    ylabel('BIC (lower = better)')
+    xticks(1:Kmax)
+    xlim([0.5 Kmax + 0.5])
+    set(gca,'FontSize',13,'TickDir','out','Box','off')
+    title(['lowest at K = ' num2str(G.K)])
+    nexttile
+    bar(2:Kmax,-diff(G.bic),'FaceColor',[0.6 0.6 0.6],'EdgeColor','none')
+    yline(0,'k')
+    xlabel('added group')
+    ylabel('drop in BIC')
+    xticks(2:Kmax)
+    xticklabels(compose('%d to %d',(1:Kmax-1)',(2:Kmax)'))
+    set(gca,'FontSize',13,'TickDir','out','Box','off')
+    title('what each added group brings')
+    title(tl,['All animals together, ' G.area ': how many groups?'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[figbase '-chooseK.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Data Visualization: Gaussian mixture, each animal
+for c = 1:narea
+    R = gmmPCA{c};
+    G = gmmAll{c};
+    nw = numel(G.animals);
+    pr = G.pair;
+    xe = linspace(min(R.scores(:,pr(1))),max(R.scores(:,pr(1))),n_bins + 1); %same bins for everyone
+    ye = linspace(min(R.scores(:,pr(2))),max(R.scores(:,pr(2))),n_bins + 1);
+    [~,byage] = sort(G.age);
+
+    %density as % of the animal's events, so animals with more events don't look darker
+    N = zeros(n_bins,n_bins,nw);
+    for j = 1:nw
+        mine = R.meta.animal == G.animals{j};
+        N(:,:,j) = 100*histcounts2(R.scores(mine,pr(1)),R.scores(mine,pr(2)),xe,ye)/sum(mine);
+    end
+
+    figure()
+    set(gcf,'Position',[20 40 1500 900]);
+    tl = tiledlayout('flow','TileSpacing','compact','Padding','compact');
+    th = linspace(0,2*pi,200)';
+    for j = byage
+        nexttile
+        imagesc((xe(1:end-1) + xe(2:end))/2,(ye(1:end-1) + ye(2:end))/2,N(:,:,j)')
+        axis xy
+        colormap(gca,greys)
+        clim([0 max(N(:))])
+        hold on
+
+        %outline = 2 SD of the group in these two components
+        for k = 1:G.K
+            for way = 1:2
+                if way == 1
+                    gm = G.gm;
+                    lsty = '-';
+                else
+                    gm = G.gm_own{j};
+                    lsty = '--';
+                end
+                [V,D] = eig(gm.Sigma(pr,pr,k));
+                oval = 2*[cos(th) sin(th)]*sqrt(D)*V' + gm.mu(k,pr); % [points x 2]
+                plot(oval(:,1),oval(:,2),lsty,'Color',clust_cols(k,:),'LineWidth',2)
+            end
+        end
+        hl = gobjects(1,G.K + 2); %empty lines for the legend
+        for k = 1:G.K
+            hl(k) = plot(NaN,NaN,'-','Color',clust_cols(k,:),'LineWidth',2);
+        end
+        hl(G.K + 1) = plot(NaN,NaN,'k-','LineWidth',2);
+        hl(G.K + 2) = plot(NaN,NaN,'k--','LineWidth',2);
+        hold off
+        xlim(xe([1 end]))
+        ylim(ye([1 end]))
+        set(gca,'FontSize',12,'TickDir','out','Box','off')
+        title([G.animals{j} ', ' num2str(G.n_events(j)) ' events'],'Interpreter','none')
+    end
+    lg = legend(hl,[compose('group %d',1:G.K) {'pooled model','own fit'}],'NumColumns',G.K + 2,'Box','off');
+    lg.Layout.Tile = 'south';
+    cb = colorbar;
+    cb.Layout.Tile = 'east';
+    cb.Label.String = '% of the animal''s events per bin';
+    xlabel(tl,sprintf('PC%d (%.0f%%)',pr(1),R.explained(pr(1))),'FontSize',13)
+    ylabel(tl,sprintf('PC%d (%.0f%%)',pr(2),R.explained(pr(2))),'FontSize',13)
+    title(tl,[G.area ': outlines at 2 SD, by age'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[all_dir '\PCATest-' G.area '-allAnimals-GMM-animals.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Data Visualization: Gaussian mixture, group membership and what each group is
+for c = 1:narea
+    R = gmmPCA{c};
+    G = gmmAll{c};
+    if G.K == 1
+        continue %no groups
+    end
+    figbase = [all_dir '\PCATest-' G.area '-allAnimals-GMM'];
+    nev = numel(G.group);
+    prs = nchoosek(1:G.npc,2);
+
+    %color of each event, grey if it's not clear which group it belongs to
+    ecol = clust_cols(G.group,:); % [events x 3]
+    unclear = G.p_max < post_min;
+    ecol(unclear,:) = repmat([0.7 0.7 0.7],sum(unclear),1);
+    rng(rng_seed)
+    mix = randperm(nev); %random plotting order, so one group doesn't cover the rest
+
+    figure()
+    set(gcf,'Position',[20 40 1880 960]);
+    tl = tiledlayout('flow','TileSpacing','compact','Padding','compact');
+    for i = 1:size(prs,1)
+        nexttile
+        scatter(R.scores(mix,prs(i,1)),R.scores(mix,prs(i,2)),6,ecol(mix,:),'filled')
+        axis tight
+        xlabel(sprintf('PC%d (%.0f%%)',prs(i,1),R.explained(prs(i,1))))
+        ylabel(sprintf('PC%d (%.0f%%)',prs(i,2),R.explained(prs(i,2))))
+        set(gca,'FontSize',10,'TickDir','out','Box','off')
+    end
+    hold on
+    hl = gobjects(1,G.K + 1); %empty points for the legend
+    for k = 1:G.K
+        hl(k) = plot(NaN,NaN,'.','Color',clust_cols(k,:),'MarkerSize',20);
+    end
+    hl(G.K + 1) = plot(NaN,NaN,'.','Color',[0.7 0.7 0.7],'MarkerSize',20);
+    hold off
+    lg = legend(hl,[compose('group %d',1:G.K) {['unclear (under ' num2str(post_min) ')']}],'NumColumns',G.K + 1,'Box','off','FontSize',12);
+    lg.Layout.Tile = 'south';
+
+    %how sure is the model?
+    nexttile
+    histogram(G.p_max,linspace(1/G.K,1,31),'FaceColor',[0.5 0.5 0.5],'EdgeColor','none','FaceAlpha',1)
+    xline(post_min,'k:','LineWidth',1.5)
+    xlim([1/G.K 1])
+    xlabel('probability of the most likely group')
+    ylabel('events')
+    set(gca,'FontSize',10,'TickDir','out','Box','off')
+    title(sprintf('%.0f%% of the events are clear',100*mean(unclear == false)))
+    title(tl,['All animals together, ' G.area ': most likely group of ' num2str(nev) ' events'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[figbase '-membership.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+
+    %what is each group? mean of every feature
+    nf = numel(G.feats);
+    zlim_max = max(abs(G.groupZ(:)));
+    figure()
+    set(gcf,'Position',[40 40 420 + 130*G.K 800]);
+    imagesc(G.groupZ)
+    colormap(gca,interp1([-1 0 1],[0.055 0.24 0.494; 1 1 1; 0.76 0.12 0.14],linspace(-1,1,256))) %blue = below average, red = above
+    clim([-1 1]*zlim_max)
+    for k = 1:G.K
+        for f = 1:nf
+            tcol = 'k';
+            if abs(G.groupZ(f,k)) >= 0.6*zlim_max
+                tcol = 'w'; %on the dark cells
+            end
+            text(k,f,sprintf('%.2f',G.groupZ(f,k)),'HorizontalAlignment','center','FontSize',10,'Color',tcol)
+        end
+    end
+    for f = 2:nf
+        if R.fgroup(f) ~= R.fgroup(f-1)
+            yline(f - 0.5,'k','LineWidth',1.5,'Alpha',1) %between feature groups
+        end
+    end
+    xticks(1:G.K)
+    xticklabels(compose('group %d (%.0f%%)',(1:G.K)',100*mean(G.p_group,1)'))
+    yticks(1:nf)
+    yticklabels(G.feats)
+    set(gca,'TickLabelInterpreter','none','FontSize',11,'TickLength',[0 0])
+    cb = colorbar;
+    cb.Label.String = 'mean z-score (0 = average event)';
+    title({['All animals together, ' G.area],'what is each group?'},'FontSize',13)
+    if savecheck == 1
+        exportgraphics(gcf,[figbase '-features.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Data Visualization: Gaussian mixture, checks per animal
+for c = 1:narea
+    G = gmmAll{c};
+    if G.K == 1
+        continue %nothing to check
+    end
+    nw = numel(G.animals);
+    [~,byage] = sort(G.age); %youngest on top
+    names = cell(1,nw);
+    for j = 1:nw
+        names{j} = [G.animals{byage(j)} ' (' num2str(G.n_events(byage(j))) ')'];
+    end
+    figure()
+    set(gcf,'Position',[40 40 1600 250 + 60*nw]);
+    tl = tiledlayout(1,3,'TileSpacing','compact');
+
+    %own fit vs pooled
+    nexttile
+    hold on
+    for j = 1:nw
+        rg = G.ari_range(:,byage(j));
+        hr = fill(rg([1 2 2 1]),j + [-0.3 -0.3 0.3 0.3],[0.8 0.8 0.8],'EdgeColor','none');
+    end
+    hd = plot(G.ari(byage),1:nw,'k.','MarkerSize',24);
+    hold off
+    xlim([min([0 G.ari G.ari_range(1,:)]) - 0.05 1])
+    xlabel('ARI (1 = same groups, 0 = chance)')
+    lg = legend([hd hr],{'animal','random events, same number (5-95%)'},'Box','off','FontSize',10);
+    lg.Location = 'southoutside';
+    title('own fit vs pooled')
+
+    %left out
+    nexttile
+    barh(G.ll_gain(byage),'FaceColor',[0.5 0.5 0.5],'EdgeColor','none')
+    xline(0,'k')
+    xlabel('log-likelihood per event, K groups minus one')
+    title('left out: do the groups predict it better?')
+
+    %composition
+    nexttile
+    b = barh(G.frac(byage,:),'stacked','EdgeColor','w');
+    for k = 1:G.K
+        b(k).FaceColor = clust_cols(k,:);
+    end
+    xlim([0 1])
+    xlabel('fraction of the events')
+    lg = legend(b,compose('group %d',1:G.K),'NumColumns',G.K,'Box','off','FontSize',10);
+    lg.Location = 'southoutside';
+    title('composition')
+
+    %same rows in all three
+    for i = 1:3
+        nexttile(i)
+        set(gca,'YDir','reverse','FontSize',12,'TickDir','out','Box','off','TickLabelInterpreter','none')
+        ylim([0.4 nw + 0.6])
+        yticks(1:nw)
+        yticklabels([])
+        if i == 1
+            yticklabels(names)
+        end
+    end
+    title(tl,[G.area ', K = ' num2str(G.K) ': animals by age (number of events)'],'FontSize',14)
+    if savecheck == 1
+        exportgraphics(gcf,[all_dir '\PCATest-' G.area '-allAnimals-GMM-checks.png'],'Resolution',200)
+        if close_figs == 1
+            close(gcf)
+        end
+    end
+end
+
+
+%% Post-run report: Gaussian mixture
+gmmReport = cell(1,narea);
+for c = 1:narea
+    G = gmmAll{c};
+    disp([G.area ', all animals together: K = ' num2str(G.K) ' (lowest BIC of 1 to ' num2str(Kmax) ')'])
+    if G.K == 1
+        disp('  no groups, one cloud describes the events best')
+    elseif G.K == Kmax
+        disp('  BIC was still dropping at Kmax: probably slicing up an irregular cloud, look at the -chooseK figure')
+    end
+    if G.n_noconv > 0
+        disp(['  ' num2str(G.n_noconv) ' fits did not converge'])
+    end
+    if G.K > 1
+        gmmReport{c} = table(string(G.animals(:)),G.age',G.n_events',G.ari',G.ari_range',G.ari' < G.ari_range(1,:)',G.ll_gain',G.ll_gain' > 0,G.frac, ...
+            'VariableNames',{'animal','age','n_events','ari','ari_range','ari_below_range','ll_gain','leftout_pass','frac_group'});
+        gmmReport{c} = sortrows(gmmReport{c},'age');
+        disp(gmmReport{c})
+        disp(['  left out: K groups predict ' num2str(sum(G.ll_gain > 0)) ' of ' num2str(numel(G.animals)) ' animals better than one group'])
+        disp('  descriptive only: with this few animals, animal and age are hard to tell apart')
     end
 end
