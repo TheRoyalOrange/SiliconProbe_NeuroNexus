@@ -67,11 +67,34 @@ bring its header up to this standard:
 %   var_name (type, shape) - description, units if applicable
 %
 % Dependencies: <scripts/functions this expects to have run first, if any>
+%
+% References: <papers / other people's code used here, if any - see "Crediting sources">
 ```
 
 When asked to edit a script, check whether its header matches this
 template; if it's missing or incomplete, update it as part of the edit
 rather than leaving it stale.
+
+## Crediting sources
+
+Any function or analysis approach that comes from someone else's code or a paper must be
+tracked in the code, so it is easy to cite later:
+
+- **In the header**, one entry per source under `References:`, saying what it was used for:
+
+```matlab
+% References:
+%   Paper: Nolte et al. 2008, Phys Rev Lett 100:234101 - phase-slope index
+%   Code: <author/lab, repo or toolbox>, <URL> (<license, if known>) - <what was used, copied or adapted>
+```
+
+- **Where it is used**, a short `%Ref:` comment naming the source (e.g. `%Ref: Nolte et al. 2008`), plus
+  anything done differently from the original.
+- If code implements a published method, list both the code and the paper.
+- This covers Claude's suggestions too: when proposing a method that comes from a paper or toolbox, name the
+  source and add it to the code. Look the citation up rather than writing it from memory; if it can't
+  be confirmed, write `[citation to verify]` and tell the user. Never guess a citation.
+- When copying or adapting a script, carry its references along. Keep existing credits when editing.
 
 ## Working conventions
 
