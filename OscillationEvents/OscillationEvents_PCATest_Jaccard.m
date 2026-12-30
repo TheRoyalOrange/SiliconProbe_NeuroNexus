@@ -1,8 +1,9 @@
 %% OscillationEvents_PCATest_Jaccard.m
 %
 % Second version of OscillationEvents_PCATest.m. Everything up to the Gaussian mixture is the
-%   same, only the number of groups gets picked another way: by how well the groups come back
-%   when the events are resampled (Jaccard), not by the lowest BIC.
+%   same. There every Gaussian is a group, here BIC picks the number of Gaussians, and those get
+%   merged into groups. Every number of groups is scored by how well its groups come back when
+%   the events are resampled (Jaccard), and all of them get saved.
 %
 % Description: What do the clustering features do in a PCA, and do the events form groups in
 %   it? Helps decide whether to take more features out. Only loads what
@@ -24,16 +25,19 @@
 %        same checks and figures, to see whether the animals and recordings overlap. Also:
 %        do its components come back without one of the animals, and in each one's own PCA?
 %     8. Gaussian mixture on the kept components of 7, or on enough of them for pc_var % of
-%        the variance (pc_rule), clust_areas only. For each K from 2 to
-%        Kmax: fit all events, then refit gmm_boot resamples of them. A group passes if its
-%        mean Jaccard with its best match in the refits is jac_pass or more. The K with the
-%        most passing groups wins (the smaller one in a tie). Groups of that K that fail are
-%        called continuum, and fewer than 2 passing groups = no grouping. Loads the saved
-%        file of 7, so it also runs with only the Setup section before it
-%     9. at the chosen K only: do the groups come back without one group of features? No
-%        pass rule. Followup per animal: does its own fit find the same groups, do groups
-%        fitted on the other animals predict it better than one group, and how many of its
-%        events are in each group
+%        the variance (pc_rule), clust_areas only. The number of Gaussian components (1 to
+%        Kmax) is the one with the lowest BIC. Then they get merged into groups, two at a
+%        time, down to one group: always the pair that lowers the entropy most, so the two
+%        that overlap most (Baudry et al. 2010, J Comput Graph Stat, 10.1198/jcgs.2010.08111).
+%        Loads the saved file of 7, so it also runs with only the Setup section before it
+%     9. score every number of groups: a group passes if its mean Jaccard with its best match
+%        in gmm_boot refits of resampled events is jac_pass or more, the others are called
+%        continuum. Also, no pass rule: do the groups come back without one group of features,
+%        and does each animal's own fit find the same ones? Do components fitted on the other
+%        animals predict an animal better than one Gaussian?
+%    10. provisional pick (n_primary): the elbow of the entropy plot if all its groups pass,
+%        else the next smaller number of groups that all pass, 1 = continuum. n_use overrules
+%        it. To look at another number of groups later: set n_use and load_saved = 1
 %   oscillation_pcaViewer(<saved file>) then opens the events in 3D.
 %
 % Inputs:
@@ -55,6 +59,8 @@
 %     'num' (numbers)
 %   n_pa, npc_min, npair_pc, n_boot, max_dist_ev, rng_seed, ignore_settings - see setup
 %   clust_areas (cell of strings) - which of prb_names get the Gaussian mixture
+%   n_use ([] or a number of groups), load_saved (0/1) - see setup. load_saved = 1 also loads
+%     the saved -GMM.mat (Outputs)
 %   pc_rule (0/1), pc_var (%), Kmax, gmm_reps, gmm_reg, gmm_boot, jac_pass, jac_low,
 %     n_ari, post_min, n_bins - see setup
 %   Loaded per animal from <save_directory>\OscillationEvents\<animal>\<animal>-EventFeatures.mat:
@@ -109,31 +115,48 @@
 %     .simDrop, .rankDrop, .simOwn, .rankOwn [animals x components] - |cosine similarity| and
 %     PC number of the best match, in the combined PCA without that animal / in its own PCA
 %   gmmAll (cell, 1 x clust_areas) - struct of the Gaussian mixture. Events in the rows of
-%     pcaAll .scores, groups numbered by size (1 = biggest):
-%       .area, .animals, .npc (components used), .bic [1 x Kmax] (only to look at)
-%       .p_groupK {1 x Kmax} [events x K] - every K: probability of being in each group
-%       .groupK [events x Kmax] - every K: the most likely group (the reference)
-%       .jac {1 x Kmax} [gmm_boot x K] - every K: best Jaccard of each group in each refit
-%       .jacReport (table, one row per group of every K from 2) - K, group, n_events,
-%         jac_mean, frac_low (fraction of refits at jac_low or lower), pass (logical)
-%       .n_pass [1 x Kmax] - passing groups
-%       .K - the chosen one, 1 = no grouping
+%     pcaAll .scores. Components are numbered by size, groups by total probability (1 = biggest):
+%       .area, .animals, .feats, .npc (PCs used)
+%       .bic, .ICL [1 x Kmax] - lower = better, .ICL = .bic + 2*entropy (only to look at)
+%       .p_groupK {1 x Kmax} [events x K], .groupK [events x Kmax] - every number of components:
+%         probability of being in each one, and the most likely one
+%       .n_comp - components with the lowest BIC, .gm (gmdistribution) - that fit
+%       .tau_comp [events x n_comp] - its probabilities
+%       .entropy [1 x n_comp] - with 1, 2, ... groups
+%       .n_merged [1 x n_comp] - (n) = events in the two groups that merge when n become n-1
+%       .n_elbow (NaN = under 4 components), .elbow_line [2 x 2] - slope and intercept of the
+%         line before / after the elbow
+%       .n_primary (provisional pick, 1 = continuum), .n_use (used), .K (the same number,
+%         groups and not components)
+%       .jacReport (table, one row per group of every number of groups from 2) - n_groups, group,
+%         n_events, jac_mean, frac_low (fraction of refits at jac_low or lower), pass (logical)
 %       .n_noconv (fits that didn't converge), .meta, .ev_row (like pcaAll), .settings_gmm
-%     and only if K > 1, all at the chosen K:
-%       .gm (gmdistribution) - the pooled fit
-%       .pass [1 x K] (logical), .glabel {1 x K} - 'group 1', 'group 2 (continuum)', ...
-%       .p_group [events x K], .group, .p_max [events x 1] - the most likely group and its
-%         probability
-%       .leaveGroups (table, one row per feature group left out) - left_out, npc (components
-%         kept without it), jac [1 x K] (best Jaccard of each group)
-%       .pair [1 x 2] - the two PCs that separate the groups best
-%       .feats, .groupZ [features x K] - mean z-score of each feature, weighted by p_group
-%       .age (days, from the name), .n_events [1 x animals], .frac [animals x K] - mean p_group
-%       .gm_own {1 x animals} - fit on one animal, groups in the order of the pooled ones
-%       .ari [1 x animals] - adjusted Rand index of that fit with .group. .ari_range
-%         [2 x animals] - 5th and 95th percentile with as many random pooled events
-%       .ll_gain [1 x animals] - log-likelihood per event of the left-out animal, K groups
-%         minus one
+%       .level (struct array, 1 x n_comp) - level(n) = n groups. level(1) only has the first 4:
+%         .comp2group [1 x n_comp] - group of each component
+%         .p_group [events x n] - its components summed
+%         .group, .p_max [events x 1] - the most likely group and its probability
+%         .jac [gmm_boot x n] - best Jaccard of each group in each refit
+%         .jac_mean, .jac_frac_low, .n_events (events per group), .pass (logical) [1 x n]
+%         .glabel {1 x n} - 'group 1', 'group 2 (continuum)', ...
+%         .loo [feature groups x n] - best Jaccard without that feature group
+%         .leaveGroups (table) - left_out, npc, jac (= .loo)
+%         .frac [animals x n] - mean p_group
+%         .ari [1 x animals] - adjusted Rand index of the animal's own fit with .group, 1 if
+%           both have all events in one group, NaN = too few events for its own fit
+%         .ari_range [2 x animals] - 5th and 95th percentile with as many random pooled events
+%         .gm_own {1 x animals} - own fit, n_comp components in the order of the fit (same at
+%           every level, [] = too few events)
+%         .comp2group_own {1 x animals} [1 x n_comp] - pooled group that each of those matches
+%         .groupZ [features x n] - mean z-score of each feature, weighted by p_group
+%         .pair [1 x 2] - the two PCs that separate the groups best
+%     and only if n_comp > 1:
+%       .left_out, .loo_npc [feature groups x 1] - feature group, PCs kept without it
+%       .age (days, from the name), .n_events [1 x animals]
+%       .ll_gain [1 x animals] - log-likelihood per event of the left-out animal, n_comp
+%         components minus one
+%     and only if K > 1, copied from level(n_use): .p_group, .group, .p_max, .pass, .glabel,
+%       .groupZ, .pair, .frac, .ari, .ari_range, .leaveGroups, .gm_own, .comp2group,
+%       .comp2group_own
 %   gmmReport (cell, 1 x clust_areas) - table, one row per animal, [] if K = 1
 %   Saved (savecheck = 1), a new run overwrites the old one:
 %     <res_dir>\<animal>\<animal>-PCATest-<area>.mat (the fields of pcaRes as variables)
@@ -144,14 +167,27 @@
 %       -scree, -heatmap, -scatter-PC<x>-PC<y>, -repeatability, -leaveout
 %       (all_animals_eqfreqs instead of all_animals if spec_weight = 0)
 %     in there, GMM_Jaccard\ (GMM_Jaccard_<pc_var>pct\ if pc_rule = 1):
-%       PCATest-<area>-allAnimals-GMM.mat (the fields of gmmAll as variables) and PNGs: -GMM-density, -GMM-chooseK, and if K > 1 also -GMM-leavegroup,
-%       -GMM-animals, -GMM-membership, -GMM-features, -GMM-checks
+%       PCATest-<area>-allAnimals-GMM.mat (the fields of gmmAll as variables) and PNGs:
+%       -GMM-density, -GMM-chooseK, and if K > 1 also -GMM-leavegroup, -GMM-animals,
+%       -GMM-membership, -GMM-features, -GMM-checks, all five with -<n_use>groups at the end
 %     The PCA files are the same ones PCATest makes (same settings = same results). The
 %       Gaussian mixture has its own folder, so the BIC version stays
 %
 % Dependencies: OscillationEvents_Features.m (run on every animal, same version and
 %   settings), Statistics and Machine Learning Toolbox (pca, pdist, corr, prctile,
 %   tiedrank, skewness, fitgmdist), matchpairs (R2019a or newer).
+%
+% References:
+%   Paper: Baudry et al. 2010, J Comput Graph Stat 19:332-353, doi 10.1198/jcgs.2010.08111 - merging
+%     Gaussian components by entropy, and the elbow of the entropy plot
+%   Paper: Hennig 2007, Comput Stat Data Anal 52:258-271, doi 10.1016/j.csda.2006.11.025 - Jaccard
+%     of each group with its best match in resampled data
+%   Paper: Schwarz 1978, Ann Stat 6:461-464, doi 10.1214/aos/1176344136 - BIC
+%   Paper: Biernacki et al. 2000, IEEE Trans Pattern Anal Mach Intell 22:719-725,
+%     doi 10.1109/34.865189 - ICL
+%   Paper: Hubert & Arabie 1985, J Classif 2:193-218, doi 10.1007/BF01908075 - adjusted Rand index
+%   Paper: Horn 1965, Psychometrika 30:179-185, doi 10.1007/BF02289447 - parallel analysis (here
+%     with shuffled data and the 95th percentile, not the mean of random data)
 %
 % NOTE (choices made while coding + inferred data contracts):
 %   - Stops with one list of every missing value, and every 0 or less in a logged feature.
@@ -175,16 +211,25 @@
 %   - A feature dropped in one animal has loading 0 there when animals get compared.
 %   - The Gaussian mixture always uses the saved file: with savecheck = 0 that's the one of
 %     the last saved run. It needs at least 2 kept components and '-p<age>' in every name.
-%   - A mixture can also split one skewed cloud, and the same split can come back in every
-%     resample. The checks per animal don't rule that out either (every animal can have the
-%     same skew), so look for a dip in -GMM-density.
+%   - The merging step was adopted after looking at the data.
+%   - No null test against data without clusters is done, so the groups are regions of feature
+%     space, not established event types. Stable groups can also come from one skewed cloud, and
+%     every animal can have the same skew, so look for a dip in -GMM-density.
+%   - Merging only adds probabilities up. Components stay together once merged, but an event's
+%     most likely group can still change between levels, because it comes from the summed ones.
+%   - Elbow: the merged events are counted from their most likely group, and the two lines are
+%     fitted separately. Both are choices of this script, not of Baudry et al.
+%   - Every refit has the same number of components as the pooled fit and gets merged by itself.
+%   - An animal with fewer than n_comp*(npc+1) events gets no fit of its own (ARI = NaN).
 %   - Jaccard = events in both groups / events in either one. Each drawn event counts once,
 %     and events that weren't drawn don't count. Two groups can have the same best match.
-%   - Every K gets the same resamples. The PCA is not redone in them.
+%   - The PCA is not redone in the resamples.
+%   - load_saved = 1 keeps the scores of the saved run: changing jac_pass or jac_low does nothing
+%     then. It stops if pc_rule, pc_var, npc or the PCA itself are not the ones of the fit.
 %   - 'Travel and correlation' is only shank_xc_r_med, so leaving that group out also shows
 %     what happens without its spike at zero.
 %   - The left-out animal did help make the PCs, only the mixture is fitted without it.
-%   - Group numbers go by size, so they can swap with new data. See -GMM-features.
+%   - Group numbers go by size, so they can swap with new data or another number of groups. See -GMM-features.
 
 
 %% NEEDS INPUT FIRST: SET UP ANALYSIS INFO
@@ -306,8 +351,13 @@ pc_rule = 0; %how many components go into the mixture?
     % 0 = the ones the parallel analysis keeps
     % 1 = as many as it takes to explain pc_var % of the variance (results get their own folder)
 pc_var = 90; %only for pc_rule = 1
-Kmax = 8; %most groups to try, the K with the most groups that come back wins
-gmm_boot = 100; %resamples of the events for each K
+Kmax = 8; %most Gaussian components to try, the lowest BIC wins. Those get merged into groups
+n_use = []; %how many groups for the figures and the scripts after this one?
+    % [] = the provisional pick (n_primary)
+load_saved = 0; %skip the fitting?
+    % 0 = no, fit everything
+    % 1 = yes, load the last saved fit and only redraw it with n_use groups
+gmm_boot = 100; %resamples of the events, only for the number of components that BIC picks
 jac_pass = 0.75; %a group passes if its mean Jaccard is at least this
 jac_low = 0.5; %also report how often it's this or lower
 gmm_reps = 10; %every fit starts from this many random places, the best one is kept
@@ -490,6 +540,7 @@ done = cellfun(@isempty,pcaRes) == false; % [probes x animals] which ones have a
 
 
 %% Data Analysis: PCA and parallel analysis
+%Ref: Horn 1965 (parallel analysis)
 for p = 1:nprb
     for a = find(done(p,:))
         R = pcaRes{p,a};
@@ -1767,8 +1818,9 @@ for p = 1:nprb
 end
 
 
-%% Data Analysis: Gaussian mixture on the PCA of all animals together, which K has groups that come back?
+%% Data Analysis: Gaussian mixture on the PCA of all animals together, how many Gaussian components?
 %only needs the Setup section and the saved -allAnimals.mat files, not the rest of this script
+%all the fitting comes first (this section and the next three), then one merge loop, then the scoring
 all_dir = [res_dir '\all_animals'];
 if spec_weight == 0
     all_dir = [res_dir '\all_animals_eqfreqs'];
@@ -1785,19 +1837,27 @@ gmmPCA = cell(1,narea); %the loaded PCA of each area
 gmmAll = cell(1,narea); %the clustering results
 gmopts = statset('MaxIter',1000);
 
+%Ref: Hennig 2007 (compares each group with its best match in resampled data)
 %Jaccard of every pair of groups from a table of counts, group in one fit x group in the other (events in both / events in either)
-jacc = @(C) C./(sum(C,2) + sum(C,1) - C);
+%the max(...,1) turns 0/0 (two empty groups) into 0
+jacc = @(C) C./max(sum(C,2) + sum(C,1) - C,1);
 
+%Ref: Hubert & Arabie 1985
 %adjusted Rand index of a table of counts, group in one fit x group in the other (1 = same groups, 0 = chance)
 comb2 = @(x) sum(x(:).*(x(:)-1)/2); %number of pairs in each count, summed
 ari = @(C) (comb2(C) - comb2(sum(C,2))*comb2(sum(C,1))/comb2(sum(C(:)))) / ...
     ((comb2(sum(C,2)) + comb2(sum(C,1)))/2 - comb2(sum(C,2))*comb2(sum(C,1))/comb2(sum(C(:))));
+
+%for the merging
+xlx = @(p) p.*log(p + (p == 0)); %p*log(p), and 0 for p = 0 instead of NaN
+grp_p = @(tau,c2g) tau*double(c2g(:) == 1:max(c2g)); %group probabilities [events x groups]: the components of each group summed
 
 %warnings about fits that didn't converge would print hundreds of times, they get counted in n_noconv instead
 wids = {'stats:gmdistribution:FailedToConverge','stats:gmdistribution:FailedToConvergeReps'};
 for i = 1:numel(wids)
     warning('off',wids{i})
 end
+tau_full = cell(1,narea); %component probabilities of the pooled fit
 for c = 1:narea
     pca_file = [all_dir '\PCATest-' clust_areas{c} '-allAnimals.mat'];
     if isfile(pca_file) == false
@@ -1811,17 +1871,40 @@ for c = 1:narea
     end
     S = R.scores(:,1:npc); % [events x components used]
     nev = size(S,1);
+
+    %no fitting? load the last fit, and make sure it belongs to these settings and this PCA
+    if load_saved == 1
+        gmm_file = [gmm_dir '\PCATest-' R.area '-allAnimals-GMM.mat'];
+        if isfile(gmm_file) == false
+            error(['No saved Gaussian mixture for ' R.area '. Run it with load_saved = 0 first: ' gmm_file])
+        end
+        G = load(gmm_file);
+        if isfield(G,'level') == false
+            error(['This file is from before the merging. Run it with load_saved = 0 first: ' gmm_file])
+        end
+        if G.settings_gmm.pc_rule ~= pc_rule || G.settings_gmm.pc_var ~= pc_var || G.npc ~= npc
+            error(['The saved Gaussian mixture of ' R.area ' has another pc_rule, pc_var or number of PCs. Change them back, or run it with load_saved = 0'])
+        end
+        if size(G.tau_comp,1) ~= nev || any(abs(posterior(G.gm,S) - G.tau_comp) > 1e-6,'all')
+            error(['The PCA of ' R.area ' changed since the Gaussian mixture was saved. Run it with load_saved = 0'])
+        end
+        gmmAll{c} = G;
+        continue
+    end
     rng(rng_seed)
 
     G = struct();
     G.area = R.area;
     G.animals = R.animals;
     G.npc = npc;
+    G.feats = R.feats;
 
-    %fit every K on the pooled events, and give each event its most likely group (the reference)
+    %fit every number of components on the pooled events
+    %Ref: Schwarz 1978 (BIC), Biernacki et al. 2000 (ICL)
     disp(['PCATest: Gaussian mixture on ' R.area ', ' num2str(nev) ' events'])
     fits = cell(1,Kmax);
-    G.bic = zeros(1,Kmax); %only to look at, doesn't pick K
+    G.bic = zeros(1,Kmax); %picks the number of components
+    G.ICL = zeros(1,Kmax); %BIC plus a penalty for overlap, only to look at
     G.n_noconv = 0;
     G.p_groupK = cell(1,Kmax);
     G.groupK = zeros(nev,Kmax);
@@ -1830,95 +1913,82 @@ for c = 1:narea
         G.bic(K) = gm.BIC;
         G.n_noconv = G.n_noconv + (gm.Converged == false);
 
-        %number the groups by size, 1 = the biggest
+        %number the components by size, 1 = the biggest
         [~,ord] = sort(gm.ComponentProportion,'descend');
         fits{K} = gmdistribution(gm.mu(ord,:),gm.Sigma(:,:,ord),gm.ComponentProportion(ord));
         G.p_groupK{K} = posterior(fits{K},S); % [events x K] soft membership
         [~,G.groupK(:,K)] = max(G.p_groupK{K},[],2);
+        G.ICL(K) = G.bic(K) - 2*sum(xlx(G.p_groupK{K}),'all'); %-sum(p*log(p)) = entropy
     end
 
-    %do the groups come back when the events are resampled?
-    draws = randi(nev,nev,gmm_boot); % [events x resamples] drawn with replacement, the same ones for every K
-    G.jac = cell(1,Kmax);
+    %lowest BIC wins
+    [~,G.n_comp] = min(G.bic);
+    disp(['PCATest: BIC picks ' num2str(G.n_comp) ' components'])
+    if G.n_comp == Kmax
+        disp('  careful, that is the most you tried (Kmax). BIC could go lower with more')
+    end
+    G.gm = fits{G.n_comp};
+    G.tau_comp = G.p_groupK{G.n_comp}; % [events x components]
+    tau_full{c} = G.tau_comp;
+
+    %one group, until the scoring section finds more
+    G.level = struct('comp2group',ones(1,G.n_comp));
+    G.entropy = zeros(1,G.n_comp);
+    G.n_merged = zeros(1,G.n_comp);
+    G.n_elbow = NaN;
+    G.elbow_line = nan(2,2);
+    G.n_primary = 1;
+    G.n_use = 1;
     G.jacReport = table();
-    G.n_pass = zeros(1,Kmax);
-    for K = 2:Kmax
-        disp(['PCATest: Gaussian mixture, resampling K = ' num2str(K) ' of ' num2str(Kmax)])
-        rng(rng_seed + K) %its own random numbers, so a K gives the same result whichever other K's you try
-        G.jac{K} = zeros(gmm_boot,K);
-        for b = 1:gmm_boot
-            gm = fitgmdist(S(draws(:,b),:),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
-            G.n_noconv = G.n_noconv + (gm.Converged == false);
-            evs = unique(draws(:,b)); %each drawn event counts once
-            C = accumarray([G.groupK(evs,K) cluster(gm,S(evs,:))],1,[K K]); % [reference group x refit group] events
-            G.jac{K}(b,:) = max(jacc(C),[],2)'; %best match of each reference group
-        end
 
-        %which groups pass?
-        jac_mean = mean(G.jac{K},1)';
-        n_events = accumarray(G.groupK(:,K),1,[K 1]);
-        frac_low = mean(G.jac{K} <= jac_low,1)';
-        pass = jac_mean >= jac_pass;
-        G.n_pass(K) = sum(pass);
-        G.jacReport = [G.jacReport; table(repmat(K,K,1),(1:K)',n_events,jac_mean,frac_low,pass, ...
-            'VariableNames',{'K','group','n_events','jac_mean','frac_low','pass'})];
-    end
-
-    %the K with the most passing groups wins, max takes the first one = the smaller K in a tie
-    [~,G.K] = max(G.n_pass);
-    if G.n_pass(G.K) < 2
-        G.K = 1; %no grouping
-    end
-
-    %to find the events back, rows like p_group
+    %to find the events back, rows like tau_comp
     G.meta = R.meta;
     G.ev_row = R.ev_row;
     G.settings_gmm = struct('Kmax',Kmax,'gmm_reps',gmm_reps,'gmm_reg',gmm_reg,'gmm_boot',gmm_boot,'jac_pass',jac_pass,'jac_low',jac_low, ...
         'n_ari',n_ari,'post_min',post_min,'rng_seed',rng_seed,'pc_rule',pc_rule,'pc_var',pc_var);
+    gmmAll{c} = G;
+end
 
-    %the groups of the chosen K
-    if G.K > 1
-        K = G.K;
-        G.gm = fits{K};
-        G.p_group = G.p_groupK{K};
-        [G.p_max,G.group] = max(G.p_group,[],2);
-        G.pass = G.jacReport.pass(G.jacReport.K == K)';
-        G.glabel = compose('group %d',1:K);
-        G.glabel(G.pass == false) = strcat(G.glabel(G.pass == false),' (continuum)'); %didn't come back often enough
 
-        %which pair of components separates the groups best? the one that gives the most events the same group as all components do
-        prs = nchoosek(1:npc,2);
-        same = zeros(size(prs,1),1);
-        for i = 1:size(prs,1)
-            g2 = gmdistribution(G.gm.mu(:,prs(i,:)),G.gm.Sigma(prs(i,:),prs(i,:),:),G.gm.ComponentProportion); %same model, only these two components
-            same(i) = mean(cluster(g2,S(:,prs(i,:))) == G.group);
-        end
-        [~,i] = max(same);
-        G.pair = prs(i,:);
-
-        %what is each group? mean z-score of every feature, weighted by the membership
-        G.feats = R.feats;
-        G.groupZ = (R.Z'*G.p_group)./sum(G.p_group,1); % [features x K]
+%% Data Analysis: Gaussian mixture, fit the resampled events
+draws = cell(1,narea);
+tau_boot = cell(1,narea);
+for c = 1:narea
+    G = gmmAll{c};
+    if load_saved == 1 || G.n_comp == 1
+        continue %nothing to fit
+    end
+    disp(['PCATest: Gaussian mixture, resampling ' G.area])
+    S = gmmPCA{c}.scores(:,1:G.npc);
+    nev = size(S,1);
+    rng(rng_seed)
+    draws{c} = randi(nev,nev,gmm_boot); % [events x resamples] drawn with replacement
+    tau_boot{c} = cell(1,gmm_boot);
+    for b = 1:gmm_boot
+        Sb = S(draws{c}(:,b),:);
+        gm = fitgmdist(Sb,G.n_comp,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+        G.n_noconv = G.n_noconv + (gm.Converged == false);
+        tau_boot{c}{b} = posterior(gm,Sb); %of the drawn events, repeated ones included
     end
     gmmAll{c} = G;
 end
 
 
-%% Data Analysis: Gaussian mixture, do the groups come back without one group of features?
+%% Data Analysis: Gaussian mixture, fit without one group of features
+tau_loo = cell(1,narea);
 for c = 1:narea
     R = gmmPCA{c};
     G = gmmAll{c};
-    K = G.K;
-    if K == 1
-        continue %no groups to look for
+    if load_saved == 1 || G.n_comp == 1
+        continue %nothing to fit
     end
     disp(['PCATest: Gaussian mixture, leaving out feature groups of ' G.area])
     rng(rng_seed)
-    nev = numel(G.group);
+    nev = size(R.scores,1);
     groups = unique(R.fgroup);
-    left_out = string(group_names(groups))';
+    G.left_out = string(group_names(groups))';
     npc = zeros(numel(groups),1); %components kept without this feature group
-    jac = zeros(numel(groups),K); %best Jaccard of each event group
+    tau_loo{c} = cell(1,numel(groups));
     for i = 1:numel(groups)
         %take its columns out, and weigh the rest again because there can be fewer spectral features now
         stay = R.fgroup ~= groups(i);
@@ -1946,25 +2016,27 @@ for c = 1:narea
             npc(i) = find(latent' <= prctile(pa_ev,95,1),1) - 1; %up to the first one that isn't above the shuffles
         end
 
-        %same K on all events, and the best match of each original group
-        gm = fitgmdist(Sl(:,1:npc(i)),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+        %same number of Gaussian components on all events
+        gm = fitgmdist(Sl(:,1:npc(i)),G.n_comp,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
         G.n_noconv = G.n_noconv + (gm.Converged == false);
-        C = accumarray([G.group cluster(gm,Sl(:,1:npc(i)))],1,[K K]); % [original group x new group] events
-        jac(i,:) = max(jacc(C),[],2)';
+        tau_loo{c}{i} = posterior(gm,Sl(:,1:npc(i)));
     end
-    G.leaveGroups = table(left_out,npc,jac);
+    G.loo_npc = npc;
     gmmAll{c} = G;
 end
 
 
-%% Data Analysis: Gaussian mixture, followup per animal
+%% Data Analysis: Gaussian mixture, fit each animal
 %doesn't change anything above
+tau_own = cell(1,narea);
+own_fits = cell(1,narea);
+tau_rand = cell(1,narea);
+rand_ev = cell(1,narea); %which events are in each random sample
 for c = 1:narea
     R = gmmPCA{c};
     G = gmmAll{c};
-    K = G.K;
-    if K == 1
-        continue %nothing to check
+    if load_saved == 1 || G.n_comp == 1
+        continue %nothing to fit
     end
     S = R.scores(:,1:G.npc);
     nev = size(S,1);
@@ -1972,11 +2044,11 @@ for c = 1:narea
     rng(rng_seed)
     G.age = zeros(1,nw); %postnatal day, from the animal name
     G.n_events = zeros(1,nw);
-    G.frac = zeros(nw,K); %fraction of the animal's events in each group
-    G.gm_own = cell(1,nw); %the animal's own fit, its groups in the order of the pooled ones
-    G.ari = nan(1,nw); %own fit vs pooled
-    G.ari_range = nan(2,nw); %5th and 95th percentile of the random samples
-    G.ll_gain = nan(1,nw); %left out: log-likelihood per event, K groups minus one
+    G.ll_gain = nan(1,nw); %left out: log-likelihood per event, n_comp components minus one
+    tau_own{c} = cell(1,nw);
+    own_fits{c} = cell(1,nw);
+    tau_rand{c} = cell(nw,n_ari);
+    rand_ev{c} = cell(nw,n_ari);
     for j = 1:nw
         disp(['PCATest: Gaussian mixture, checking ' R.animals{j}])
         mine = R.meta.animal == R.animals{j};
@@ -1984,28 +2056,29 @@ for c = 1:narea
         G.n_events(j) = nm;
         tok = regexp(R.animals{j},'-p(\d+)','tokens','once');
         G.age(j) = str2double(tok{1});
-        G.frac(j,:) = mean(G.p_group(mine,:),1);
 
-        %own fit, only this animal's events
-        gm = fitgmdist(S(mine,:),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
-        G.n_noconv = G.n_noconv + (gm.Converged == false);
-        C = accumarray([G.group(mine) cluster(gm,S(mine,:))],1,[K K]); % [pooled group x own group] events
-        M = sortrows(matchpairs(-C,1)); % [pooled group, own group] the pairs that share the most events
-        G.gm_own{j} = gmdistribution(gm.mu(M(:,2),:),gm.Sigma(:,:,M(:,2)),gm.ComponentProportion(M(:,2)));
-        G.ari(j) = ari(C);
-
-        %what ARI do you get with this many events from anywhere in the pool?
-        ari_rand = zeros(1,n_ari);
-        for i = 1:n_ari
-            evs = randperm(nev,nm);
-            gm = fitgmdist(S(evs,:),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+        if nm < G.n_comp*(G.npc + 1)
+            disp(['  only ' num2str(nm) ' events, too few for its own fit with ' num2str(G.n_comp) ' components. Skipped, its ARI stays NaN'])
+        else
+            %own fit, only this animal's events
+            gm = fitgmdist(S(mine,:),G.n_comp,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
             G.n_noconv = G.n_noconv + (gm.Converged == false);
-            ari_rand(i) = ari(accumarray([G.group(evs) cluster(gm,S(evs,:))],1,[K K]));
-        end
-        G.ari_range(:,j) = prctile(ari_rand,[5 95]);
+            own_fits{c}{j} = gm;
+            tau_own{c}{j} = posterior(gm,S(mine,:));
 
-        %leave this animal out: do K groups from the others predict its events better than one group?
-        gmK = fitgmdist(S(mine == false,:),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+            %as many events from anywhere in the pool, to see what ARI you'd expect
+            for i = 1:n_ari
+                evs = randperm(nev,nm);
+                gm = fitgmdist(S(evs,:),G.n_comp,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
+                G.n_noconv = G.n_noconv + (gm.Converged == false);
+                rand_ev{c}{j,i} = evs;
+                tau_rand{c}{j,i} = posterior(gm,S(evs,:));
+            end
+        end
+
+        %leave this animal out: do the components of the others predict its events better than one Gaussian?
+        %merging doesn't change the density, so this is the same for every number of groups
+        gmK = fitgmdist(S(mine == false,:),G.n_comp,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
         gm1 = fitgmdist(S(mine == false,:),1,'CovarianceType','full','RegularizationValue',gmm_reg);
         G.n_noconv = G.n_noconv + (gmK.Converged == false);
         [~,nllK] = posterior(gmK,S(mine,:)); %second output = negative log-likelihood of all the events
@@ -2016,12 +2089,279 @@ for c = 1:narea
 end
 
 
-%% Data Extraction: Save the Gaussian mixture
+%% Data Analysis: Gaussian mixture, merge the components into groups
+%Ref: Baudry et al. 2010
+%start with one group per component, then keep joining the two groups that overlap most.
+%the same loop for every fit above. The Gaussians never get refitted, only their probabilities get added up
+c2g_full = cell(1,narea); %which group each component is in, [number of groups x components]
+c2g_boot = cell(1,narea);
+c2g_loo = cell(1,narea);
+c2g_own = cell(1,narea);
+c2g_rand = cell(1,narea);
+for c = 1:narea
+    G = gmmAll{c};
+    if load_saved == 1 || G.n_comp == 1
+        continue %nothing to merge
+    end
+    disp(['PCATest: Gaussian mixture, merging the components of ' G.area])
+    nc = G.n_comp;
+    taus = [tau_full(c) tau_boot{c} tau_loo{c} tau_own{c} tau_rand{c}(:)']; %the pooled fit has to be the first one
+    c2g_all = cell(1,numel(taus));
+    for t = 1:numel(taus)
+        if isempty(taus{t}) == true
+            continue %animal with too few events
+        end
+        P = taus{t}; % [events x groups] gets a column less every step
+        c2g = 1:nc; %group of each component
+        comp2group = zeros(nc,nc);
+        entropy = zeros(1,nc);
+        n_merged = zeros(1,nc); %(n) = events in the two groups that merge when n groups become n-1
+        for n = nc:-1:1
+            %number the groups by total probability, 1 = the biggest
+            [~,ord] = sort(sum(P,1),'descend');
+            P = P(:,ord);
+            [~,newnum] = sort(ord); %old number to new number
+            c2g = newnum(c2g);
+            comp2group(n,:) = c2g;
+            if n == 1
+                break %nothing left to merge, and the entropy of one group is 0
+            end
+            h = sum(xlx(P),1); % [1 x groups]
+            entropy(n) = -sum(h);
+
+            %which pair makes the entropy drop most if it becomes one group?
+            top = -Inf;
+            for a = 1:n-1
+                for b = a+1:n
+                    drop = sum(xlx(P(:,a) + P(:,b))) - h(a) - h(b);
+                    if drop > top
+                        top = drop;
+                        pr = [a b];
+                    end
+                end
+            end
+
+            %count the events in those two (x axis of the entropy plot), only needed for the pooled fit
+            if t == 1
+                [~,hard] = max(P,[],2);
+                n_merged(n) = sum(hard == pr(1) | hard == pr(2));
+            end
+
+            %merge them
+            P(:,pr(1)) = P(:,pr(1)) + P(:,pr(2));
+            P(:,pr(2)) = [];
+            c2g(c2g == pr(2)) = pr(1);
+            c2g(c2g > pr(2)) = c2g(c2g > pr(2)) - 1; %close the gap in the numbers
+        end
+        c2g_all{t} = comp2group;
+        if t == 1
+            G.entropy = entropy;
+            G.n_merged = n_merged;
+        end
+    end
+
+    %back to one variable per kind of fit, same order as in taus
+    nleft = numel(tau_loo{c});
+    nw = numel(G.animals);
+    c2g_full{c} = c2g_all{1};
+    c2g_boot{c} = c2g_all(1 + (1:gmm_boot));
+    c2g_loo{c} = c2g_all(1 + gmm_boot + (1:nleft));
+    c2g_own{c} = c2g_all(1 + gmm_boot + nleft + (1:nw));
+    c2g_rand{c} = reshape(c2g_all(1 + gmm_boot + nleft + nw + 1:end),nw,n_ari);
+    gmmAll{c} = G;
+end
+
+
+%% Data Analysis: Gaussian mixture, score every number of groups and pick one
+for c = 1:narea
+    R = gmmPCA{c};
+    G = gmmAll{c};
+    if load_saved == 1 || G.n_comp == 1
+        continue %nothing to score
+    end
+    disp(['PCATest: Gaussian mixture, scoring 2 to ' num2str(G.n_comp) ' groups of ' G.area])
+    S = R.scores(:,1:G.npc);
+    nc = G.n_comp;
+    nw = numel(G.animals);
+    nleft = numel(tau_loo{c});
+
+    %the pooled groups at every level. The most likely group comes from the summed probabilities
+    level = struct('comp2group',cell(1,nc));
+    for n = 1:nc
+        level(n).comp2group = c2g_full{c}(n,:);
+        level(n).p_group = grp_p(tau_full{c},level(n).comp2group); % [events x groups]
+        [level(n).p_max,level(n).group] = max(level(n).p_group,[],2);
+    end
+
+    %which pair of components separates the groups best? the one that gives the most events the same group as all components do
+    prs = nchoosek(1:G.npc,2);
+    same = zeros(size(prs,1),nc);
+    for i = 1:size(prs,1)
+        g2 = gmdistribution(G.gm.mu(:,prs(i,:)),G.gm.Sigma(prs(i,:),prs(i,:),:),G.gm.ComponentProportion); %same model, only these two components
+        tau2 = posterior(g2,S(:,prs(i,:)));
+        for n = 2:nc
+            [~,lab] = max(grp_p(tau2,level(n).comp2group),[],2);
+            same(i,n) = mean(lab == level(n).group);
+        end
+    end
+
+    G.jacReport = table();
+    for n = 2:nc
+        L = level(n);
+
+        %do the groups come back when the events are resampled?
+        L.jac = zeros(gmm_boot,n);
+        for b = 1:gmm_boot
+            [~,lab] = max(grp_p(tau_boot{c}{b},c2g_boot{c}{b}(n,:)),[],2);
+            [evs,first] = unique(draws{c}(:,b)); %each drawn event counts once
+            C = accumarray([L.group(evs) lab(first)],1,[n n]); % [reference group x refit group] events
+            L.jac(b,:) = max(jacc(C),[],2)'; %best match of each reference group, 0 if none of its events were drawn
+        end
+
+        %which groups pass?
+        L.jac_mean = mean(L.jac,1);
+        L.jac_frac_low = mean(L.jac <= jac_low,1);
+        L.n_events = accumarray(L.group,1,[n 1])';
+        L.pass = L.jac_mean >= jac_pass;
+        L.glabel = compose('group %d',1:n);
+        L.glabel(L.pass == false) = strcat(L.glabel(L.pass == false),' (continuum)'); %didn't come back often enough
+        G.jacReport = [G.jacReport; table(repmat(n,n,1),(1:n)',L.n_events',L.jac_mean',L.jac_frac_low',L.pass', ...
+            'VariableNames',{'n_groups','group','n_events','jac_mean','frac_low','pass'})];
+
+        %do they come back without one group of features?
+        L.loo = zeros(nleft,n);
+        for i = 1:nleft
+            [~,lab] = max(grp_p(tau_loo{c}{i},c2g_loo{c}{i}(n,:)),[],2);
+            L.loo(i,:) = max(jacc(accumarray([L.group lab],1,[n n])),[],2)';
+        end
+        L.leaveGroups = table(G.left_out,G.loo_npc,L.loo,'VariableNames',{'left_out','npc','jac'});
+
+        %does each animal's own fit find the same groups?
+        L.frac = zeros(nw,n); %fraction of the animal's events in each group
+        L.ari = nan(1,nw); %own fit vs pooled
+        L.ari_range = nan(2,nw); %5th and 95th percentile of the random samples
+        L.gm_own = own_fits{c}; %the same fits at every level, comp2group_own says which group their components are in
+        L.comp2group_own = cell(1,nw);
+        for j = 1:nw
+            mine = R.meta.animal == R.animals{j};
+            L.frac(j,:) = mean(L.p_group(mine,:),1);
+            if isempty(tau_own{c}{j}) == true
+                continue %too few events
+            end
+            [~,lab] = max(grp_p(tau_own{c}{j},c2g_own{c}{j}(n,:)),[],2);
+            C = accumarray([L.group(mine) lab],1,[n n]); % [pooled group x own group] events
+            M = matchpairs(-C,1); % [pooled group, own group] the pairs that share the most events
+            newnum = zeros(1,n);
+            newnum(M(:,2)) = M(:,1); %own number to pooled number
+            L.comp2group_own{j} = newnum(c2g_own{c}{j}(n,:));
+
+            %everything in one group in both fits would be 0/0, that counts as the same groups (1)
+            L.ari(j) = 1;
+            if nnz(C) > 1
+                L.ari(j) = ari(C);
+            end
+
+            %what ARI do you get with this many events from anywhere in the pool?
+            ari_rand = ones(1,n_ari);
+            for i = 1:n_ari
+                [~,lab] = max(grp_p(tau_rand{c}{j,i},c2g_rand{c}{j,i}(n,:)),[],2);
+                C = accumarray([L.group(rand_ev{c}{j,i}) lab],1,[n n]);
+                if nnz(C) > 1
+                    ari_rand(i) = ari(C);
+                end
+            end
+            L.ari_range(:,j) = prctile(ari_rand,[5 95]);
+        end
+
+        %what is each group? mean z-score of every feature, weighted by the membership
+        L.groupZ = (R.Z'*L.p_group)./sum(L.p_group,1); % [features x groups]
+        [~,i] = max(same(:,n));
+        L.pair = prs(i,:);
+
+        %a struct array needs the same fields everywhere, so go field by field
+        fn = fieldnames(L);
+        for i = 1:numel(fn)
+            level(n).(fn{i}) = L.(fn{i});
+        end
+    end
+    G.level = level;
+
+    %Ref: Baudry et al. 2010
+    %elbow of the entropy plot: two straight lines, where do they meet best?
+    %my implementation choices: the merged events get counted from their most likely group, and the two
+    %lines are fitted separately (both use the breakpoint), so they don't have to touch
+    x = zeros(1,nc); %events merged so far, 0 with all components apart
+    for n = nc-1:-1:1
+        x(n) = x(n+1) + G.n_merged(n+1);
+    end
+    if nc >= 4
+        best = Inf;
+        for n = 2:nc-1
+            sides = {n:nc,1:n}; %before and after the breakpoint
+            lns = zeros(2,2); % [side x (slope, intercept)]
+            sq_err = 0;
+            for i = 1:2
+                X = [x(sides{i})' ones(numel(sides{i}),1)];
+                y = G.entropy(sides{i})';
+                lns(i,:) = (pinv(X)*y)'; %least squares, pinv doesn't mind two points with the same x
+                sq_err = sq_err + sum((y - X*lns(i,:)').^2);
+            end
+            if sq_err < best
+                best = sq_err;
+                G.n_elbow = n;
+                G.elbow_line = lns;
+            end
+        end
+    end
+
+    %provisional pick: from the elbow down, the first number of groups that all pass. None = 1 = a continuum
+    start = G.n_elbow;
+    if isnan(start) == true
+        start = nc; %too few components for an elbow
+    end
+    for n = start:-1:2
+        if all(G.level(n).pass) == true
+            G.n_primary = n;
+            break
+        end
+    end
+    G.n_use = G.n_primary;
+    gmmAll{c} = G;
+end
+
+
+%% Data Extraction: Save the Gaussian mixture, and take the number of groups to use
 for i = 1:numel(wids)
     warning('on',wids{i}) %no more fits after this
 end
+
+%save the new fits before anything else, so an n_use that's too high can't cost you the fits
+if savecheck == 1 && load_saved == 0
+    for c = 1:narea
+        G = gmmAll{c};
+        save([gmm_dir '\PCATest-' G.area '-allAnimals-GMM'],'-struct','G');
+    end
+end
+
+%copy the level you want into the names that the figures and other scripts use
+lvl_names = {'p_group','group','p_max','pass','glabel','groupZ','pair','frac','ari','ari_range','leaveGroups','gm_own','comp2group','comp2group_own'};
 for c = 1:narea
     G = gmmAll{c};
+    G.n_use = G.n_primary;
+    if isempty(n_use) == false
+        G.n_use = n_use;
+    end
+    if G.n_use > G.n_comp
+        error(['n_use = ' num2str(G.n_use) ', but ' G.area ' only has ' num2str(G.n_comp) ' components to merge. The fits are fine: lower n_use and set load_saved = 1 (needs savecheck = 1 in this run)'])
+    end
+    G = rmfield(G,intersect(lvl_names,fieldnames(G))); %the level of last time
+    G.K = G.n_use; %number of groups, 1 = no grouping
+    if G.K > 1
+        for i = 1:numel(lvl_names)
+            G.(lvl_names{i}) = G.level(G.K).(lvl_names{i});
+        end
+    end
+    gmmAll{c} = G;
     if savecheck == 1
         save([gmm_dir '\PCATest-' G.area '-allAnimals-GMM'],'-struct','G');
         disp('saved')
@@ -2029,10 +2369,11 @@ for c = 1:narea
 end
 
 
-%% Data Visualization: Gaussian mixture, pooled density and choice of K
+%% Data Visualization: Gaussian mixture, pooled density and number of groups
 clust_cols = [37 125 224; 244 114 48; 0 184 148; 242 166 0; 238 127 172; 0 138 23; 106 76 226; 236 70 71]/255; %one per group
-if Kmax > size(clust_cols,1)
-    clust_cols = lines(Kmax);
+ncol = max(cellfun(@(g) g.n_comp,gmmAll));
+if ncol > size(clust_cols,1)
+    clust_cols = lines(ncol);
 end
 greys = interp1([0 1],[1 1 1; 0.1 0.1 0.1],linspace(0,1,256)); %white = no events
 for c = 1:narea
@@ -2079,50 +2420,87 @@ for c = 1:narea
         end
     end
 
-    %how many groups? left: does each group come back, right: BIC
+    %how many groups? left: components, middle: entropy while they merge, right: does each group come back
     figure()
-    set(gcf,'Position',[40 40 1500 600]);
+    set(gcf,'Position',[40 40 1800 600]);
     tl = tiledlayout(1,3,'TileSpacing','compact');
-    nexttile([1 2])
-    hold on
-    if G.K > 1
-        fill(G.K + [-0.45 0.45 0.45 -0.45],[0 0 1 1],[0.9 0.9 0.9],'EdgeColor','none') %the chosen K
-    end
-    for K = 2:Kmax
-        JR = G.jacReport(G.jacReport.K == K,:);
-        for k = 1:K
-            fcol = 'w';
-            if JR.pass(k) == true
-                fcol = [0.2 0.2 0.2];
-            end
-            x = K + (k - (K+1)/2)*0.1; %next to each other, biggest group on the left
-            plot(x,JR.jac_mean(k),'o','MarkerSize',8,'MarkerEdgeColor',[0.2 0.2 0.2],'MarkerFaceColor',fcol,'LineWidth',1.5)
-        end
-        text(K,1.04,[num2str(G.n_pass(K)) ' of ' num2str(K)],'HorizontalAlignment','center','FontSize',12)
-    end
-    yline(jac_pass,'k--','LineWidth',1.5)
-    hold off
-    xlabel('number of groups (K)')
-    ylabel('mean Jaccard of each group')
-    xticks(2:Kmax)
-    xlim([1.5 Kmax + 0.5])
-    ylim([0 1.08])
-    yticks(0:0.25:1)
-    set(gca,'FontSize',13,'TickDir','out','Box','off')
-    ttl = ['K = ' num2str(G.K) ' has the most passing groups (grey)'];
-    if G.K == 1
-        ttl = 'no K has two passing groups: no grouping';
-    end
-    title({ttl,['filled = passes (' num2str(jac_pass) ' or more), open = continuum. Biggest group on the left']})
     nexttile
-    plot(1:Kmax,G.bic,'.-','Color',[0.4 0.4 0.4],'MarkerSize',18,'LineWidth',1.5)
-    xlabel('number of groups (K)')
-    ylabel('BIC (lower = better)')
-    xticks(1:Kmax)
-    xlim([0.5 Kmax + 0.5])
+    ntry = numel(G.bic);
+    hold on
+    hb = plot(1:ntry,G.bic,'.-','Color',[0.2 0.2 0.2],'MarkerSize',18,'LineWidth',1.5);
+    hi = plot(1:ntry,G.ICL,'.-','Color',[0.65 0.65 0.65],'MarkerSize',18,'LineWidth',1.5);
+    xline(G.n_comp,'k--','LineWidth',1.5)
+    hold off
+    xlabel('number of Gaussian components')
+    ylabel('lower = better')
+    xticks(1:ntry)
+    xlim([0.5 ntry + 0.5])
+    legend([hb hi],{'BIC','ICL (only to look at)'},'Box','off','Location','southoutside','NumColumns',2)
     set(gca,'FontSize',13,'TickDir','out','Box','off')
-    [~,kb] = min(G.bic);
-    title({['BIC is lowest at K = ' num2str(kb)],'(not used to pick K)'})
+    title(['BIC picks' num2str(G.n_comp) ' components'])
+    if G.n_comp > 1
+        nc = G.n_comp;
+
+        %entropy, one point per number of groups
+        x = zeros(1,nc); %events merged so far
+        for n = nc-1:-1:1
+            x(n) = x(n+1) + G.n_merged(n+1);
+        end
+        nexttile
+        hold on
+        ttl = 'too few components for an elbow';
+        if isnan(G.n_elbow) == false
+            sides = {G.n_elbow:nc,1:G.n_elbow};
+            for i = 1:2
+                xs = x(sides{i}([1 end]));
+                plot(xs,G.elbow_line(i,1)*xs + G.elbow_line(i,2),'-','Color',[0.65 0.65 0.65],'LineWidth',2)
+            end
+            plot(x(G.n_elbow),G.entropy(G.n_elbow),'o','Color',clust_cols(8,:),'MarkerSize',16,'LineWidth',2)
+            ttl = ['elbow at ' num2str(G.n_elbow) ' groups (circle)'];
+        end
+        plot(x,G.entropy,'k.','MarkerSize',20)
+        text(x,G.entropy + 0.04*max(G.entropy),string(1:nc),'HorizontalAlignment','center','VerticalAlignment','bottom','FontSize',12) %number of groups
+        hold off
+        xlim([-0.05 1.05]*max(x))
+        ylim([min(0,min(ylim)) 1.15*max(G.entropy)])
+        xlabel('events merged so far')
+        ylabel('entropy (0 = every event is clear)')
+        set(gca,'FontSize',13,'TickDir','out','Box','off')
+        title({ttl,'numbers = groups left'})
+
+        %does each group come back?
+        nexttile
+        hold on
+        if G.n_use > 1
+            fill(G.n_use + [-0.45 0.45 0.45 -0.45],[0 0 1 1],[0.9 0.9 0.9],'EdgeColor','none') %the one in the other figures
+        end
+        for n = 2:nc
+            L = G.level(n);
+            for k = 1:n
+                fcol = 'w';
+                if L.pass(k) == true
+                    fcol = [0.2 0.2 0.2];
+                end
+                plot(n + (k - (n+1)/2)*0.1,L.jac_mean(k),'o','MarkerSize',8,'MarkerEdgeColor',[0.2 0.2 0.2],'MarkerFaceColor',fcol,'LineWidth',1.5) %next to each other, biggest group on the left
+            end
+            text(n,1.04,[num2str(sum(L.pass)) ' of ' num2str(n)],'HorizontalAlignment','center','FontSize',12)
+        end
+        yline(G.settings_gmm.jac_pass,'k--','LineWidth',1.5)
+        ttl = 'no number of groups has all of them passing: continuum';
+        if G.n_primary > 1
+            plot(G.n_primary,1.12,'v','MarkerSize',10,'MarkerEdgeColor','none','MarkerFaceColor',clust_cols(8,:))
+            ttl = ['provisional pick (triangle): ' num2str(G.n_primary) ' groups'];
+        end
+        hold off
+        xlabel('number of groups')
+        ylabel('mean Jaccard of each group')
+        xticks(2:nc)
+        xlim([1.5 nc + 0.5])
+        ylim([0 1.15])
+        yticks(0:0.25:1)
+        set(gca,'FontSize',13,'TickDir','out','Box','off')
+        title({ttl,['filled = passes (' num2str(G.settings_gmm.jac_pass) ' or more), grey = used (' num2str(G.n_use) ')']})
+    end
     title(tl,['All animals together, ' G.area ': how many groups?'],'FontSize',14)
     if savecheck == 1
         exportgraphics(gcf,[figbase '-chooseK.png'],'Resolution',200)
@@ -2164,9 +2542,9 @@ for c = 1:narea
     set(gca,'TickLabelInterpreter','none','FontSize',13,'TickLength',[0 0])
     cb = colorbar;
     cb.Label.String = 'best Jaccard with the new groups';
-    title({['All animals together, ' G.area ', K = ' num2str(G.K)],['do the groups come back? (' num2str(G.npc) ' PCs with all features)']},'FontSize',13)
+    title({['All animals together, ' G.area ', ' num2str(G.K) ' groups'],['do the groups come back? (' num2str(G.npc) ' PCs with all features)']},'FontSize',13)
     if savecheck == 1
-        exportgraphics(gcf,[gmm_dir '\PCATest-' G.area '-allAnimals-GMM-leavegroup.png'],'Resolution',200)
+        exportgraphics(gcf,[gmm_dir '\PCATest-' G.area '-allAnimals-GMM-leavegroup-' num2str(G.n_use) 'groups.png'],'Resolution',200)
         if close_figs == 1
             close(gcf)
         end
@@ -2206,19 +2584,20 @@ for c = 1:narea
         clim([0 max(N(:))])
         hold on
 
-        %outline = 2 SD of the group in these two components
-        for k = 1:G.K
-            for way = 1:2
-                if way == 1
-                    gm = G.gm;
-                    lsty = '-';
-                else
-                    gm = G.gm_own{j};
-                    lsty = '--';
-                end
+        %outline = 2 SD of each Gaussian in these two components. A group can have several, all in its color
+        for way = 1:2
+            gm = G.gm;
+            c2g = G.comp2group;
+            lsty = '-';
+            if way == 2
+                gm = G.gm_own{j};
+                c2g = G.comp2group_own{j};
+                lsty = '--';
+            end
+            for k = 1:numel(c2g) %none if the animal had too few events for its own fit
                 [V,D] = eig(gm.Sigma(pr,pr,k));
                 oval = 2*[cos(th) sin(th)]*sqrt(D)*V' + gm.mu(k,pr); % [points x 2]
-                plot(oval(:,1),oval(:,2),lsty,'Color',clust_cols(k,:),'LineWidth',2)
+                plot(oval(:,1),oval(:,2),lsty,'Color',clust_cols(c2g(k),:),'LineWidth',2)
             end
         end
         hl = gobjects(1,G.K + 2); %empty lines for the legend
@@ -2240,9 +2619,9 @@ for c = 1:narea
     cb.Label.String = '% of the animal''s events per bin';
     xlabel(tl,sprintf('PC%d (%.0f%%)',pr(1),R.explained(pr(1))),'FontSize',13)
     ylabel(tl,sprintf('PC%d (%.0f%%)',pr(2),R.explained(pr(2))),'FontSize',13)
-    title(tl,[G.area ': outlines at 2 SD, by age'],'FontSize',14)
+    title(tl,[G.area ', ' num2str(G.K) ' groups: outline of each Gaussian at 2 SD, by age'],'FontSize',14)
     if savecheck == 1
-        exportgraphics(gcf,[gmm_dir '\PCATest-' G.area '-allAnimals-GMM-animals.png'],'Resolution',200)
+        exportgraphics(gcf,[gmm_dir '\PCATest-' G.area '-allAnimals-GMM-animals-' num2str(G.n_use) 'groups.png'],'Resolution',200)
         if close_figs == 1
             close(gcf)
         end
@@ -2300,7 +2679,7 @@ for c = 1:narea
     title(sprintf('%.0f%% of the events are clear',100*mean(unclear == false)))
     title(tl,['All animals together, ' G.area ': most likely group of ' num2str(nev) ' events'],'FontSize',14)
     if savecheck == 1
-        exportgraphics(gcf,[figbase '-membership.png'],'Resolution',200)
+        exportgraphics(gcf,[figbase '-membership-' num2str(G.n_use) 'groups.png'],'Resolution',200)
         if close_figs == 1
             close(gcf)
         end
@@ -2337,7 +2716,7 @@ for c = 1:narea
     cb.Label.String = 'mean z-score (0 = average event)';
     title({['All animals together, ' G.area],'what is each group?'},'FontSize',13)
     if savecheck == 1
-        exportgraphics(gcf,[figbase '-features.png'],'Resolution',200)
+        exportgraphics(gcf,[figbase '-features-' num2str(G.n_use) 'groups.png'],'Resolution',200)
         if close_figs == 1
             close(gcf)
         end
@@ -2380,8 +2759,8 @@ for c = 1:narea
     nexttile
     barh(G.ll_gain(byage),'FaceColor',[0.5 0.5 0.5],'EdgeColor','none')
     xline(0,'k')
-    xlabel('log-likelihood per event, K groups minus one')
-    title('left out: do the groups predict it better?')
+    xlabel('left out: log-likelihood per event')
+    title([num2str(G.n_comp) ' components minus one']) %same for every number of groups
 
     %composition
     nexttile
@@ -2406,9 +2785,9 @@ for c = 1:narea
             yticklabels(names)
         end
     end
-    title(tl,[G.area ', K = ' num2str(G.K) ': animals by age (number of events)'],'FontSize',14)
+    title(tl,[G.area ', ' num2str(G.K) ' groups: animals by age (number of events)'],'FontSize',14)
     if savecheck == 1
-        exportgraphics(gcf,[gmm_dir '\PCATest-' G.area '-allAnimals-GMM-checks.png'],'Resolution',200)
+        exportgraphics(gcf,[gmm_dir '\PCATest-' G.area '-allAnimals-GMM-checks-' num2str(G.n_use) 'groups.png'],'Resolution',200)
         if close_figs == 1
             close(gcf)
         end
@@ -2420,27 +2799,46 @@ end
 gmmReport = cell(1,narea);
 for c = 1:narea
     G = gmmAll{c};
-    disp([G.area ', all animals together: do the groups come back in ' num2str(gmm_boot) ' resamples? (frac_low = how often the Jaccard was ' num2str(jac_low) ' or lower)'])
-    disp(G.jacReport)
-    if G.K == 1
-        disp('  no grouping: no K has two passing groups')
-    else
-        disp(['  K = ' num2str(G.K) ', the most passing groups (' num2str(G.n_pass(G.K)) '): ' strjoin(G.glabel,', ')])
-        disp('  the groups without one group of features (best Jaccard, no pass rule):')
-        disp(G.leaveGroups)
-        if G.K == Kmax
-            disp('  this is the highest K you tried, a higher Kmax could give more passing groups')
+    disp([G.area ', all animals together: ' num2str(G.n_comp) ' Gaussian components (lowest BIC), merged step by step'])
+    if G.n_comp == G.settings_gmm.Kmax
+        disp('  WARNING: that is the highest number of components you tried, BIC could go lower with a higher Kmax')
+    end
+    if G.n_comp == 1
+        disp('  no grouping: one Gaussian fits best')
+    end
+
+    %one line per number of groups
+    for n = G.n_comp:-1:2
+        L = G.level(n);
+        allpass = 'no';
+        if all(L.pass) == true
+            allpass = 'yes';
         end
+        marks = '';
+        if n == G.n_elbow
+            marks = [marks ' <- n_elbow'];
+        end
+        if n == G.n_primary
+            marks = [marks ' <- n_primary'];
+        end
+        if n == G.n_use
+            marks = [marks ' <- n_use'];
+        end
+        disp(sprintf('  %d groups: entropy %.1f, lowest mean Jaccard %.2f, all pass: %s%s',n,G.entropy(n),min(L.jac_mean),allpass,marks))
+    end
+    if G.n_comp > 1 && G.n_primary == 1
+        disp('  n_primary = 1: no number of groups (from the elbow down) has all of them passing, so a continuum')
     end
     if G.n_noconv > 0
         disp(['  ' num2str(G.n_noconv) ' fits did not converge'])
     end
     if G.K > 1
+        disp(['  each animal, with ' num2str(G.K) ' groups: ' strjoin(G.glabel,', ')])
         gmmReport{c} = table(string(G.animals(:)),G.age',G.n_events',G.ari',G.ari_range',G.ari' < G.ari_range(1,:)',G.ll_gain',G.ll_gain' > 0,G.frac, ...
             'VariableNames',{'animal','age','n_events','ari','ari_range','ari_below_range','ll_gain','leftout_pass','frac_group'});
         gmmReport{c} = sortrows(gmmReport{c},'age');
         disp(gmmReport{c})
-        disp(['  left out: K groups predict ' num2str(sum(G.ll_gain > 0)) ' of ' num2str(numel(G.animals)) ' animals better than one group'])
+        disp(['  left out: ' num2str(G.n_comp) ' components predict ' num2str(sum(G.ll_gain > 0)) ' of ' num2str(numel(G.animals)) ' animals better than one'])
         disp('  descriptive only: with this few animals, animal and age are hard to tell apart')
     end
 end
