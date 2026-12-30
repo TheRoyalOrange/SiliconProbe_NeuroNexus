@@ -23,7 +23,8 @@
 %     7. all animals together: one PCA on every event of every animal (per probe), with the
 %        same checks and figures, to see whether the animals and recordings overlap. Also:
 %        do its components come back without one of the animals, and in each one's own PCA?
-%     8. Gaussian mixture on the kept components of 7 (clust_areas only). For each K from 2 to
+%     8. Gaussian mixture on the kept components of 7, or on enough of them for pc_var % of
+%        the variance (pc_rule), clust_areas only. For each K from 2 to
 %        Kmax: fit all events, then refit gmm_boot resamples of them. A group passes if its
 %        mean Jaccard with its best match in the refits is jac_pass or more. The K with the
 %        most passing groups wins (the smaller one in a tie). Groups of that K that fail are
@@ -54,7 +55,8 @@
 %     'num' (numbers)
 %   n_pa, npc_min, npair_pc, n_boot, max_dist_ev, rng_seed, ignore_settings - see setup
 %   clust_areas (cell of strings) - which of prb_names get the Gaussian mixture
-%   Kmax, gmm_reps, gmm_reg, gmm_boot, jac_pass, jac_low, n_ari, post_min, n_bins - see setup
+%   pc_rule (0/1), pc_var (%), Kmax, gmm_reps, gmm_reg, gmm_boot, jac_pass, jac_low,
+%     n_ari, post_min, n_bins - see setup
 %   Loaded per animal from <save_directory>\OscillationEvents\<animal>\<animal>-EventFeatures.mat:
 %     eventFeatures (cell, 1 x probes) - table per probe, one row per event. Columns
 %       used: onset_ms (ms, NaN = no z_thr crossing), condition (string), file, and every
@@ -141,8 +143,8 @@
 %     <res_dir>\all_animals\PCATest-<area>-allAnimals.mat (pcaAll) and PNGs: -hist, -parallel,
 %       -scree, -heatmap, -scatter-PC<x>-PC<y>, -repeatability, -leaveout
 %       (all_animals_eqfreqs instead of all_animals if spec_weight = 0)
-%     in there, GMM_Jaccard\PCATest-<area>-allAnimals-GMM.mat (the fields of gmmAll as
-%       variables) and PNGs: -GMM-density, -GMM-chooseK, and if K > 1 also -GMM-leavegroup,
+%     in there, GMM_Jaccard\ (GMM_Jaccard_<pc_var>pct\ if pc_rule = 1):
+%       PCATest-<area>-allAnimals-GMM.mat (the fields of gmmAll as variables) and PNGs: -GMM-density, -GMM-chooseK, and if K > 1 also -GMM-leavegroup,
 %       -GMM-animals, -GMM-membership, -GMM-features, -GMM-checks
 %     The PCA files are the same ones PCATest makes (same settings = same results). The
 %       Gaussian mixture has its own folder, so the BIC version stays
@@ -300,6 +302,10 @@ rng_seed = 1; %same random numbers every run, so results repeat
 
 %%%Gaussian mixture on all animals together%%%
 clust_areas = {'V1'}; %which of prb_names? add 'S1' to do that one too
+pc_rule = 0; %how many components go into the mixture?
+    % 0 = the ones the parallel analysis keeps
+    % 1 = as many as it takes to explain pc_var % of the variance (results get their own folder)
+pc_var = 90; %only for pc_rule = 1
 Kmax = 8; %most groups to try, the K with the most groups that come back wins
 gmm_boot = 100; %resamples of the events for each K
 jac_pass = 0.75; %a group passes if its mean Jaccard is at least this
@@ -1768,6 +1774,9 @@ if spec_weight == 0
     all_dir = [res_dir '\all_animals_eqfreqs'];
 end
 gmm_dir = [all_dir '\GMM_Jaccard']; %own folder, so the results of PCATest stay
+if pc_rule == 1
+    gmm_dir = [gmm_dir '_' num2str(pc_var) 'pct'];
+end
 if savecheck == 1 && isfolder(gmm_dir) == false
     mkdir(gmm_dir)
 end
@@ -1796,9 +1805,12 @@ for c = 1:narea
     end
     R = load(pca_file);
     gmmPCA{c} = R;
-    S = R.scores(:,1:R.npc_pa); % [events x kept components]
+    npc = R.npc_pa;
+    if pc_rule == 1
+        npc = find(cumsum(R.explained) >= pc_var,1); %the first components that get there together
+    end
+    S = R.scores(:,1:npc); % [events x components used]
     nev = size(S,1);
-    npc = size(S,2);
     rng(rng_seed)
 
     G = struct();
@@ -1862,7 +1874,7 @@ for c = 1:narea
     G.meta = R.meta;
     G.ev_row = R.ev_row;
     G.settings_gmm = struct('Kmax',Kmax,'gmm_reps',gmm_reps,'gmm_reg',gmm_reg,'gmm_boot',gmm_boot,'jac_pass',jac_pass,'jac_low',jac_low, ...
-        'n_ari',n_ari,'post_min',post_min,'rng_seed',rng_seed);
+        'n_ari',n_ari,'post_min',post_min,'rng_seed',rng_seed,'pc_rule',pc_rule,'pc_var',pc_var);
 
     %the groups of the chosen K
     if G.K > 1
@@ -1918,17 +1930,21 @@ for c = 1:narea
         end
         Zw = R.Z(:,stay).*wt;
 
-        %PCA and parallel analysis again
-        [~,Sl,latent] = pca(Zw);
-        pa_ev = zeros(n_pa,nf); % [shuffles x components]
-        for j = 1:n_pa
-            Zs = Zw;
-            for f = 1:nf
-                Zs(:,f) = Zw(randperm(nev),f);
+        %PCA again, and the number of components by the same rule as before
+        [~,Sl,latent,~,explained] = pca(Zw);
+        if pc_rule == 1
+            npc(i) = find(cumsum(explained) >= pc_var,1);
+        else
+            pa_ev = zeros(n_pa,nf); % [shuffles x components]
+            for j = 1:n_pa
+                Zs = Zw;
+                for f = 1:nf
+                    Zs(:,f) = Zw(randperm(nev),f);
+                end
+                pa_ev(j,:) = sort(eig(cov(Zs)),'descend')';
             end
-            pa_ev(j,:) = sort(eig(cov(Zs)),'descend')';
+            npc(i) = find(latent' <= prctile(pa_ev,95,1),1) - 1; %up to the first one that isn't above the shuffles
         end
-        npc(i) = find(latent' <= prctile(pa_ev,95,1),1) - 1; %up to the first one that isn't above the shuffles
 
         %same K on all events, and the best match of each original group
         gm = fitgmdist(Sl(:,1:npc(i)),K,'CovarianceType','full','Replicates',gmm_reps,'RegularizationValue',gmm_reg,'Options',gmopts);
