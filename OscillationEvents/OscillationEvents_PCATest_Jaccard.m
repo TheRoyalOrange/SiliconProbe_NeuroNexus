@@ -144,6 +144,10 @@
 %         .ari [1 x animals] - adjusted Rand index of the animal's own fit with .group, 1 if
 %           both have all events in one group, NaN = too few events for its own fit
 %         .ari_range [2 x animals] - 5th and 95th percentile with as many random pooled events
+%         .ari_onegroup [1 x animals] (logical) - ARI set to 1, because both fits have all
+%           events in one group
+%         .n_rand_onegroup [1 x animals] - how many of the n_ari random samples were set to 1
+%           for that reason, NaN = too few events
 %         .gm_own {1 x animals} - own fit, n_comp components in the order of the fit (same at
 %           every level, [] = too few events)
 %         .comp2group_own {1 x animals} [1 x n_comp] - pooled group that each of those matches
@@ -155,9 +159,10 @@
 %       .ll_gain [1 x animals] - log-likelihood per event of the left-out animal, n_comp
 %         components minus one
 %     and only if K > 1, copied from level(n_use): .p_group, .group, .p_max, .pass, .glabel,
-%       .groupZ, .pair, .frac, .ari, .ari_range, .leaveGroups, .gm_own, .comp2group,
-%       .comp2group_own
-%   gmmReport (cell, 1 x clust_areas) - table, one row per animal, [] if K = 1
+%       .groupZ, .pair, .frac, .ari, .ari_range, .ari_onegroup, .n_rand_onegroup, .leaveGroups,
+%       .gm_own, .comp2group, .comp2group_own
+%   gmmReport (cell, 1 x clust_areas) - table, one row per animal, [] if K = 1. ari_below_range
+%     = ARI under the random samples: 1 / 0, NaN = not tested (too few events)
 %   Saved (savecheck = 1), a new run overwrites the old one:
 %     <res_dir>\<animal>\<animal>-PCATest-<area>.mat (the fields of pcaRes as variables)
 %       and PNGs: -hist, -parallel, -heatmap, -scatter-PC<x>-PC<y>, -leaveout
@@ -169,7 +174,8 @@
 %     in there, GMM_Jaccard\ (GMM_Jaccard_<pc_var>pct\ if pc_rule = 1):
 %       PCATest-<area>-allAnimals-GMM.mat (the fields of gmmAll as variables) and PNGs:
 %       -GMM-density, -GMM-chooseK, and if K > 1 also -GMM-leavegroup, -GMM-animals,
-%       -GMM-membership, -GMM-features, -GMM-checks, all five with -<n_use>groups at the end
+%       -GMM-membership, -GMM-features, -GMM-checks. If K > 1, all but -GMM-density have
+%       -<n_use>groups at the end
 %     The PCA files are the same ones PCATest makes (same settings = same results). The
 %       Gaussian mixture has its own folder, so the BIC version stays
 %
@@ -1882,6 +1888,9 @@ for c = 1:narea
         if isfield(G,'level') == false
             error(['This file is from before the merging. Run it with load_saved = 0 first: ' gmm_file])
         end
+        if G.n_comp > 1 && isfield(G.level,'ari_onegroup') == false
+            error(['This file is from before ari_onegroup and n_rand_onegroup were saved. Run it with load_saved = 0 first: ' gmm_file])
+        end
         if G.settings_gmm.pc_rule ~= pc_rule || G.settings_gmm.pc_var ~= pc_var || G.npc ~= npc
             error(['The saved Gaussian mixture of ' R.area ' has another pc_rule, pc_var or number of PCs. Change them back, or run it with load_saved = 0'])
         end
@@ -2240,6 +2249,8 @@ for c = 1:narea
         L.frac = zeros(nw,n); %fraction of the animal's events in each group
         L.ari = nan(1,nw); %own fit vs pooled
         L.ari_range = nan(2,nw); %5th and 95th percentile of the random samples
+        L.ari_onegroup = false(1,nw); %ARI set to 1, because both fits have all events in one group
+        L.n_rand_onegroup = nan(1,nw); %how many random samples got set to 1 like that
         L.gm_own = own_fits{c}; %the same fits at every level, comp2group_own says which group their components are in
         L.comp2group_own = cell(1,nw);
         for j = 1:nw
@@ -2256,18 +2267,22 @@ for c = 1:narea
             L.comp2group_own{j} = newnum(c2g_own{c}{j}(n,:));
 
             %everything in one group in both fits would be 0/0, that counts as the same groups (1)
+            L.ari_onegroup(j) = nnz(C) == 1;
             L.ari(j) = 1;
-            if nnz(C) > 1
+            if L.ari_onegroup(j) == false
                 L.ari(j) = ari(C);
             end
 
             %what ARI do you get with this many events from anywhere in the pool?
             ari_rand = ones(1,n_ari);
+            L.n_rand_onegroup(j) = 0;
             for i = 1:n_ari
                 [~,lab] = max(grp_p(tau_rand{c}{j,i},c2g_rand{c}{j,i}(n,:)),[],2);
                 C = accumarray([L.group(rand_ev{c}{j,i}) lab],1,[n n]);
                 if nnz(C) > 1
                     ari_rand(i) = ari(C);
+                else
+                    L.n_rand_onegroup(j) = L.n_rand_onegroup(j) + 1; %stays 1
                 end
             end
             L.ari_range(:,j) = prctile(ari_rand,[5 95]);
@@ -2344,7 +2359,7 @@ if savecheck == 1 && load_saved == 0
 end
 
 %copy the level you want into the names that the figures and other scripts use
-lvl_names = {'p_group','group','p_max','pass','glabel','groupZ','pair','frac','ari','ari_range','leaveGroups','gm_own','comp2group','comp2group_own'};
+lvl_names = {'p_group','group','p_max','pass','glabel','groupZ','pair','frac','ari','ari_range','ari_onegroup','n_rand_onegroup','leaveGroups','gm_own','comp2group','comp2group_own'};
 for c = 1:narea
     G = gmmAll{c};
     G.n_use = G.n_primary;
@@ -2437,7 +2452,7 @@ for c = 1:narea
     xlim([0.5 ntry + 0.5])
     legend([hb hi],{'BIC','ICL (only to look at)'},'Box','off','Location','southoutside','NumColumns',2)
     set(gca,'FontSize',13,'TickDir','out','Box','off')
-    title(['BIC picks' num2str(G.n_comp) ' components'])
+    title(['BIC picks ' num2str(G.n_comp) ' components'])
     if G.n_comp > 1
         nc = G.n_comp;
 
@@ -2503,7 +2518,11 @@ for c = 1:narea
     end
     title(tl,['All animals together, ' G.area ': how many groups?'],'FontSize',14)
     if savecheck == 1
-        exportgraphics(gcf,[figbase '-chooseK.png'],'Resolution',200)
+        fname = [figbase '-chooseK'];
+        if G.K > 1
+            fname = [fname '-' num2str(G.n_use) 'groups']; %the grey one, so another n_use doesn't overwrite it
+        end
+        exportgraphics(gcf,[fname '.png'],'Resolution',200)
         if close_figs == 1
             close(gcf)
         end
@@ -2744,14 +2763,28 @@ for c = 1:narea
     nexttile
     hold on
     for j = 1:nw
+        if isnan(G.ari(byage(j))) == true
+            text(0.02,j,'n/a','FontSize',12) %too few events for its own fit
+            continue
+        end
         rg = G.ari_range(:,byage(j));
-        hr = fill(rg([1 2 2 1]),j + [-0.3 -0.3 0.3 0.3],[0.8 0.8 0.8],'EdgeColor','none');
+        fill(rg([1 2 2 1]),j + [-0.3 -0.3 0.3 0.3],[0.8 0.8 0.8],'EdgeColor','none')
+        mcol = 'k';
+        if G.ari_onegroup(byage(j)) == true
+            mcol = 'w'; %hollow = set to 1
+        end
+        plot(G.ari(byage(j)),j,'o','MarkerSize',8,'MarkerEdgeColor','k','MarkerFaceColor',mcol,'LineWidth',1.5)
     end
-    hd = plot(G.ari(byage),1:nw,'k.','MarkerSize',24);
+
+    %empty ones for the legend, so it doesn't depend on which animals got plotted
+    hl = gobjects(1,3);
+    hl(1) = plot(NaN,NaN,'o','MarkerSize',8,'MarkerEdgeColor','k','MarkerFaceColor','k','LineWidth',1.5);
+    hl(2) = plot(NaN,NaN,'o','MarkerSize',8,'MarkerEdgeColor','k','MarkerFaceColor','w','LineWidth',1.5);
+    hl(3) = fill(NaN,NaN,[0.8 0.8 0.8],'EdgeColor','none');
     hold off
     xlim([min([0 G.ari G.ari_range(1,:)]) - 0.05 1])
     xlabel('ARI (1 = same groups, 0 = chance)')
-    lg = legend([hd hr],{'animal','random events, same number (5-95%)'},'Box','off','FontSize',10);
+    lg = legend(hl,{'animal','one group in both fits','random events, same number (5-95%)'},'Box','off','FontSize',10);
     lg.Location = 'southoutside';
     title('own fit vs pooled')
 
@@ -2834,8 +2867,10 @@ for c = 1:narea
     end
     if G.K > 1
         disp(['  each animal, with ' num2str(G.K) ' groups: ' strjoin(G.glabel,', ')])
-        gmmReport{c} = table(string(G.animals(:)),G.age',G.n_events',G.ari',G.ari_range',G.ari' < G.ari_range(1,:)',G.ll_gain',G.ll_gain' > 0,G.frac, ...
-            'VariableNames',{'animal','age','n_events','ari','ari_range','ari_below_range','ll_gain','leftout_pass','frac_group'});
+        below = double(G.ari' < G.ari_range(1,:)');
+        below(isnan(G.ari)) = NaN; %not tested
+        gmmReport{c} = table(string(G.animals(:)),G.age',G.n_events',G.ari',G.ari_onegroup',G.ari_range',G.n_rand_onegroup',below,G.ll_gain',G.ll_gain' > 0,G.frac, ...
+            'VariableNames',{'animal','age','n_events','ari','ari_onegroup','ari_range','n_rand_onegroup','ari_below_range','ll_gain','leftout_pass','frac_group'});
         gmmReport{c} = sortrows(gmmReport{c},'age');
         disp(gmmReport{c})
         disp(['  left out: ' num2str(G.n_comp) ' components predict ' num2str(sum(G.ll_gain > 0)) ' of ' num2str(numel(G.animals)) ' animals better than one'])
